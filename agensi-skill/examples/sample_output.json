@@ -1,0 +1,92 @@
+{
+  "schema_version": "1.0",
+  "analysis_status": "needs_user_input",
+  "input_summary": {
+    "file_name": "sample.csv",
+    "size_bytes": 29,
+    "row_count": 1,
+    "column_count": 2,
+    "columns": [
+      "event_id",
+      "status"
+    ]
+  },
+  "detected_dataset_family": {
+    "candidate": null,
+    "alternatives": [],
+    "status": "unsupported"
+  },
+  "proposed_column_mappings": [
+    {
+      "source_column": "event_id",
+      "column_index": 1,
+      "candidates": [
+        {
+          "dataset_family": "operational_transactions",
+          "canonical_field": "event_id"
+        }
+      ],
+      "status": "candidate",
+      "requires_confirmation": true
+    },
+    {
+      "source_column": "status",
+      "column_index": 2,
+      "candidates": [
+        {
+          "dataset_family": "operational_transactions",
+          "canonical_field": "status"
+        },
+        {
+          "dataset_family": "sustainability_disclosure_evidence",
+          "canonical_field": "status"
+        }
+      ],
+      "status": "ambiguous",
+      "requires_confirmation": true
+    }
+  ],
+  "mapping_questions": [
+    {
+      "question": "No supported family; confirm family and column meanings."
+    },
+    {
+      "source_column": "event_id",
+      "question": "Confirm 'event_id' maps to one of: event_id."
+    },
+    {
+      "source_column": "status",
+      "question": "Confirm 'status' maps to one of: status."
+    }
+  ],
+  "data_quality": {
+    "missing_value_count": 0,
+    "missing_values_by_column": {},
+    "zero_values_by_column": {},
+    "duplicate_headers": [],
+    "duplicate_candidate_count": 0,
+    "duplicate_candidate_rows": [],
+    "unmapped_columns": [],
+    "context_flags": [],
+    "issues": [],
+    "issues_omitted": 0,
+    "rows_truncated": false
+  },
+  "accepted_rows": 1,
+  "rejected_rows": 0,
+  "warnings": [
+    "No unique family; structural checks only."
+  ],
+  "limitations": [
+    "Validation only; no ratios, scores, emissions, or recommendations.",
+    "Confirm mappings and context before use.",
+    "CSV contents are never executed.",
+    "accepted_rows are structurally valid rows, not downstream approval."
+  ],
+  "source_row_references": {
+    "accepted": [
+      2
+    ],
+    "rejected": []
+  }
+}

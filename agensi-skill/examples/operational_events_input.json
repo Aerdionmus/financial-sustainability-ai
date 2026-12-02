@@ -1,0 +1,194 @@
+{
+  "schema_version": "operational-events.v1",
+  "entity_id": "demo-co",
+  "event_type_mappings": [
+    {
+      "source_value": "card",
+      "canonical_value": "payment",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "event-type-map-card-v1"
+    }
+  ],
+  "status_mappings": [
+    {
+      "source_value": "approved",
+      "canonical_value": "approved",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "status-map-approved-v1"
+    },
+    {
+      "source_value": "declined",
+      "canonical_value": "declined",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "status-map-declined-v1"
+    },
+    {
+      "source_value": "pending",
+      "canonical_value": "pending",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "status-map-pending-v1"
+    },
+    {
+      "source_value": "reversed",
+      "canonical_value": "reversed",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "status-map-reversed-v1"
+    },
+    {
+      "source_value": "void",
+      "canonical_value": "void",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "status-map-void-v1"
+    },
+    {
+      "source_value": "unclassified",
+      "canonical_value": "unknown",
+      "mapping_status": "user_confirmed",
+      "confirmation_reference": "status-map-unknown-v1"
+    }
+  ],
+  "duration_semantics": {
+    "mapping_status": "user_confirmed",
+    "start_semantics": "authorization request received",
+    "end_semantics": "authorization result recorded",
+    "timezone_treatment": "source timestamps include explicit UTC offsets",
+    "confirmation_reference": "duration-definition-q1-v1"
+  },
+  "events": [
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-approved",
+      "event_timestamp": "2026-03-31T10:15:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "approved",
+      "status": "approved",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "125.00",
+      "currency": "EUR",
+      "duration_seconds": "12.5",
+      "source_reference": "transactions_q1.csv:row2"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-declined",
+      "event_timestamp": "2026-03-31T10:18:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "declined",
+      "status": "declined",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "40.00",
+      "currency": "EUR",
+      "duration_seconds": "8.5",
+      "source_reference": "transactions_q1.csv:row3"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-pending",
+      "event_timestamp": "2026-03-31T10:19:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "pending",
+      "status": "pending",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "10",
+      "currency": "EUR",
+      "duration_seconds": "30",
+      "source_reference": "transactions_q1.csv:row4"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-reversed",
+      "event_timestamp": "2026-03-31T10:20:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "reversed",
+      "status": "reversed",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "0",
+      "currency": "EUR",
+      "duration_seconds": "0",
+      "source_reference": "transactions_q1.csv:row5"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-void",
+      "event_timestamp": "2026-03-31T10:21:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "void",
+      "status": "void",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "5",
+      "currency": "EUR",
+      "duration_seconds": "5",
+      "source_reference": "transactions_q1.csv:row6"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-unknown",
+      "event_timestamp": "2026-03-31T10:22:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "unclassified",
+      "status": "unknown",
+      "quantity": null,
+      "quantity_unit": null,
+      "amount": null,
+      "currency": null,
+      "duration_seconds": null,
+      "source_reference": "transactions_q1.csv:row7"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-duplicate",
+      "event_timestamp": "2026-03-31T10:23:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "approved",
+      "status": "approved",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "15",
+      "currency": "EUR",
+      "duration_seconds": "1",
+      "source_reference": "transactions_q1.csv:row8"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": "evt-duplicate",
+      "event_timestamp": "2026-03-31T10:24:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "declined",
+      "status": "declined",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "25",
+      "currency": "EUR",
+      "duration_seconds": "2",
+      "source_reference": "transactions_q1.csv:row9"
+    },
+    {
+      "entity_id": "demo-co",
+      "event_id": null,
+      "event_timestamp": "2026-03-31T10:25:00+00:00",
+      "source_event_type": "card",
+      "event_type": "payment",
+      "source_status": "approved",
+      "status": "approved",
+      "quantity": "1",
+      "quantity_unit": "event",
+      "amount": "25",
+      "currency": "EUR",
+      "duration_seconds": "2",
+      "source_reference": "transactions_q1.csv:row10"
+    }
+  ]
+}

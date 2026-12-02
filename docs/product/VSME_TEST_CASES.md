@@ -1,0 +1,59 @@
+# P2.1 VSME evidence-register test cases
+
+Executable coverage is in `agensi-skill/tests/test_vsme_evidence_register.py`. This document records expected behavior against `vsme-evidence-input.v1` and Commission Delegated Regulation (EU) 2026/1560, OJ L, 21 September 2026 ([EUR-Lex](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1560)).
+
+| ID | Input / variation | Expected behavior |
+|---|---|---|
+| VC-01 | Empty evidence list | Emit every B1–B11 datapoint; essential/voluntary defaults are `missing`, conditional defaults are `unable_to_assess`. |
+| VC-02 | User selects Option A or B without a declaration | Record the option separately; leave the B1 declaration missing and do not generate one. |
+| VC-03 | User confirms a zero count/value | Preserve decimal string `"0"` as `available`; do not infer zero from absent evidence. |
+| VC-04 | Missing value versus explicit zero | Keep `missing` and null distinct from a reported numerical zero. |
+| VC-05 | `partially_available` without explanation | Reject the item and require a description of what remains unavailable. |
+| VC-06 | `not_applicable` without basis, confirmation reference, or timestamp | Reject; do not infer N/A from blank values. |
+| VC-07 | `unable_to_assess` without a reason | Reject; include a reason for every unable-to-assess record. |
+| VC-08 | Base-voluntary datapoint not reported | Preserve `not_reported_voluntary`; do not convert it to N/A. |
+| VC-09 | Employee average is 10 or less, 11, or 12 | Keep base requirement class unchanged. Accept the size exception only for a sourced, user-confirmed average of 10 or less and a confirmed non-reporting decision; reject 11/12. |
+| VC-10 | B3 total energy and breakdown cells | Require non-negative MWh; represent electricity/fuels × renewable/non-renewable/total by explicit dimensions; preserve partial/duplicate/conflicting cells and calculate neither conversions nor totals. |
+| VC-11 | B3 Scope 1/2 values | Store tCO2eq with source references; do not select factors or calculate emissions. |
+| VC-12 | Scope 3 supplemental datapoint | Mark catalogue scope as supplemental and never present it as a Basic Module B3 requirement. |
+| VC-13 | B4 pollutant record | Preserve pollutant, air/water/soil medium, value/unit if supplied, period, legal authority or EMS context, and references. |
+| VC-14 | B5 biodiversity location without named area/user confirmation | Do not infer sensitivity; require user-supplied site, named area, and confirmation context. |
+| VC-15 | B6 significant water consumption or water-stress site | Require user-declared activity/context; preserve withdrawal and discharge source values without calculating their difference. |
+| VC-16 | B7 material flow | Require user-declared significant-material-flow context; preserve waste classes and proportions without inventing them. |
+| VC-17 | B8 workforce breakdown | Preserve aggregate counts and only the applicable contract-type, gender, or country dimension; require headcount/FTE and do not add an overall B8 count. B1 remains the overall employee-count datapoint. |
+| VC-18 | B9 accident rate | Preserve the supplied rate, period, denominator definition, and methodology; reject incident narratives and medical details. |
+| VC-19 | B10 gender pay gap | Require user-declared legal reporting basis/reference; do not infer a reporting obligation. |
+| VC-20 | B11 convictions/fines | Preserve reporting period and currency; user-confirmed zero remains zero; absent data remains unable-to-assess. |
+| VC-21 | B1 consolidated subsidiaries | Preserve each subsidiary and registered address as separate dimension-specific evidence; no list is silently flattened or overwritten. |
+| VC-22 | Certification/label or public policy | Preserve issuer/date/rating or public-availability context when supplied; do not generate such claims. |
+| VC-23 | Each of the four paragraph-22 omission categories | Accept only controlled category values, confirmation reference, reassessment date, and matching B1 omitted-disclosure record. |
+| VC-24 | Omission lacks B1 cross-reference or reassessment date | Mark input invalid; do not copy omitted values, units, dimensions, boundary, applicability details, notes, or references to output. |
+| VC-25 | Multiple evidence references on one record | Preserve each reference as inert text; never open or fetch it. |
+| VC-26 | Duplicate evidence IDs | Preserve and flag all records; no record is selected as authoritative. |
+| VC-27 | Same logical datapoint key repeated with different values/status | Preserve every record and issue a conflict diagnostic; do not merge, average, or overwrite. |
+| VC-28 | Same logical datapoint key repeated identically | Preserve each and report a duplicate-record group. |
+| VC-29 | Evidence period differs from entity period | Preserve the validation diagnostic and return `invalid_input`; do not silently relabel dates. |
+| VC-30 | Missing source reference, malformed date, invalid dimension, or unknown datapoint | Reject the affected input item and identify input index and reason. |
+| VC-31 | Malformed JSON, duplicate keys, numeric JSON token, or unsupported version | Return explicit `invalid_input` and nonzero CLI status. |
+| VC-32 | NaN/Infinity, malformed decimal, numeric float/int, or overlong decimal | Reject; all numerical values must be finite bounded decimal strings. |
+| VC-33 | Input over 5 MiB, more than 100,000 items, or output over 10 MiB | Return explicit limit error; never a success-shaped partial register. |
+| VC-34 | Repeat identical input | Produce deterministic output and ordering with no floating-point values. |
+| VC-35 | Output inspection | Include all B1–B11; no compliance/sustainability score, certification statement, legal conclusion, or assurance opinion. |
+| VC-36 | B1 explicit compliance declaration | Preserve the user-provided text verbatim, require a source and confirmation reference, label it user-reported/unverified, and flag missing, selection-only, or option-inconsistent declarations without generating or certifying one. |
+| VC-37 | Size treatment without employee provenance | Reject size-based voluntary non-reporting when average count, source reference, user confirmation reference, or timestamp is absent/unconfirmed; do not infer eligibility. |
+| VC-38 | B3 total energy/Scope 1/2, B6 or B7 datapoint with size exception | Preserve the applicable essential/activity-conditional base `requirement_class` and separate `voluntary_for_10_or_less` `size_treatment`; do not apply the size exception to the information-availability-dependent B3 breakdown. |
+| VC-39 | B6 water and B7 mass metrics | Reject negative values, unsupported units, and inconsistent volume/mass units within the relevant comparison and period; do not convert or derive water consumption. |
+| VC-40 | B7 waste-diversion proportion | Accept `0–100%` or `0–1` with explicit `proportion`; reject out-of-range values and arbitrary units. |
+| VC-41 | B8 employee counts | Require non-negative `headcount` or `FTE`, integer headcount, decimal-capable FTE, and only the exact required breakdown dimension; reject `kg` and personal-level dimensions. |
+| VC-42 | B9 safety metrics | Require non-negative integer accidents/fatalities with count units; reject negative/fractional counts. Rates require non-negative values, a unit, denominator definition, and methodology. |
+| VC-43 | B10 remuneration and training | Enforce yes/no minimum-wage position, 0–100% bargaining coverage, non-negative training hours, and preserve signed gender pay-gap values. |
+| VC-44 | B11 convictions and fines | Require non-negative integer convictions and non-negative fines with currency retained. |
+| VC-45 | Zero values and numeric validation | Accept explicitly reported zero in valid units; reject negative B3 energy, B8 `kg`, negative fractional B9 counts, 150% bargaining coverage, and negative fractional B11 convictions. |
+| VC-46 | Paragraph 22 omission | Keep the B1 cross-reference and reassessment requirements; do not expose omitted underlying values, dimensions, or references in output. |
+| VC-47 | Unavailable status with a value/unit; valid zero | Reject reported values/units on `missing`, `not_applicable`, and `unable_to_assess` records; still run metric-specific validation on any supplied numeric value, and accept a valid explicitly reported zero as `available`. |
+| VC-48 | Omission reassessment | Require explicit entity reporting date, matching omission review date, timestamp/reference, and a user attestation that the exception still applies; reject a false attestation and redact omitted data from records, diagnostics, and provenance. |
+| VC-49 | Unit-comparison grouping | Compare B6 units only within the same datapoint, period, and boundary; compare B7 waste classes as a related waste breakdown while keeping annual material flow separate. |
+| VC-50 | B1 structured declaration attestation | Preserve declaration text without keyword inference; retain structured user attestation and selected option separately and flag declarations for human review without implying verification. |
+| VC-51 | Quantitative field semantics | Require quantitative datapoints to use `value_decimal` plus `unit`; reject `value_text` alone or alongside a decimal, including apparently matching text/decimal values. Keep `value_text` for non-quantitative datapoints and use `notes` for explanation; see VC-52 for B4 source representations retained for review. |
+| VC-52 | B4 pollutant-emissions amount | Accept non-negative numeric amounts and zero with an explicit, otherwise unrestricted unit; reject negative amounts. Preserve text/reference-only evidence and flag it for human review rather than treating it as a validated numeric quantity. |
+| VC-53 | B4 unavailable evidence | Preserve missing, not-applicable, and unable-to-assess evidence without requiring a numeric amount; retain valid applicability notes, confirmation references, and supporting evidence references. |

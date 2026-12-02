@@ -1,0 +1,23 @@
+{
+  "schema_version": "financial-fact-validation.v1",
+  "validation_status": "valid",
+  "input_summary": {
+    "fact_count": 2,
+    "valid_fact_count": 2,
+    "needs_confirmation_count": 0,
+    "invalid_fact_count": 0
+  },
+  "fact_results": [
+    {
+      "fact_id": "fact-revenue",
+      "status": "valid",
+      "issues": []
+    },
+    {
+      "fact_id": "fact-cogs",
+      "status": "valid",
+      "issues": []
+    }
+  ],
+  "package_issues": []
+}
