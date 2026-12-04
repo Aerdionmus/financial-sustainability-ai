@@ -133,11 +133,11 @@ If a suitable, reviewed factor cannot be established, show the activity quantity
 - Scope 2: purchased/acquired energy, with method and factor provenance. Report location-based results where required by the selected framework; market-based results are optional only when qualifying contractual-instrument data and a compatible method are available.
 - Scope 3: value-chain categories only when relevant data and a documented method exist. Do not imply completeness from selected categories.
 - Keep operational boundary, organizational boundary, reporting period, exclusions, estimates, and recalculations visible.
-- The 2026 Official Journal publication of the Voluntary Standard is the VSME baseline. For B3, the Basic Module includes total energy consumption, electricity/fuel and renewable/non-renewable breakdowns where available, and estimated gross Scope 1 and location-based Scope 2 emissions; the B3 disclosures are voluntary for undertakings with 10 employees or less. Scope 3 is supplemental, not a B3 Basic Module datapoint. The exact catalogue and treatment rules are in [VSME_EVIDENCE_SPEC.md](./VSME_EVIDENCE_SPEC.md).
+- Commission Delegated Regulation (EU) 2026/1560, Annex I — Voluntary Standard, as published in the Official Journal, is the VSME baseline. B3 includes total energy consumption, an information-availability-dependent electricity/fuel and renewable/non-renewable breakdown, and estimated gross Scope 1 and location-based Scope 2 emissions. The size-dependent voluntary treatment for undertakings with 10 employees or fewer applies to total energy and Scope 1/2, not to the information-availability-dependent breakdown. Scope 3 is supplemental, not a B3 Basic Module datapoint. The exact catalogue and treatment rules are in [VSME_EVIDENCE_SPEC.md](./VSME_EVIDENCE_SPEC.md).
 
 ## 6. EFRAG VSME Basic Module mapping
 
-The implemented P2.1 catalogue follows the 2026 Official Journal publication dated 2026-09-21, paragraphs 27–43. The older 2025 Recommendation is not the catalogue baseline. The register is an evidence-organizing aid, not a legal applicability engine, compliance determination, certification, or assurance opinion. See the [versioned input/output and full B1–B11 catalogue](./VSME_EVIDENCE_SPEC.md) and its [test cases](./VSME_TEST_CASES.md).
+The implemented P2.1 catalogue follows Commission Delegated Regulation (EU) 2026/1560, Annex I — Voluntary Standard, as published in the Official Journal on 2026-09-21, paragraphs 27–43. The older 2025 Recommendation is not the catalogue baseline. The evidence-register CLI defaults to byte-compatible `vsme-evidence-register.v1`; `--output-version v2` explicitly selects the additive V2 contract. The register is an evidence-organizing aid, not a legal applicability engine, compliance determination, certification, or assurance opinion. See the [versioned input/output and full B1–B11 catalogue](./VSME_EVIDENCE_SPEC.md) and its [test cases](./VSME_TEST_CASES.md).
 
 | Disclosure | 2026 Basic Module subject | Evidence boundary |
 |---|---|---|
@@ -149,7 +149,7 @@ The implemented P2.1 catalogue follows the 2026 Official Journal publication dat
 | B6 | Water | Withdrawal and applicable consumption evidence; no subtraction, intensity, or water-stress inference |
 | B7 | Resource use, circular economy, and waste | Circular-economy practices, waste classes/treatment, and conditional significant material flows |
 | B8 | Workforce — general characteristics | Aggregate employee counts and applicable contract, gender, and country dimensions |
-| B9 | Workforce — health and safety | Aggregate accident/fatality measures; rates retain their supplied denominator and methodology |
+| B9 | Workforce — health and safety | Aggregate accident/fatality measures; the paragraph 41(b) legal-restriction qualifier applies to fatalities only, not accident counts/rates; rates retain their supplied denominator and methodology |
 | B10 | Workforce — remuneration, collective bargaining, and training | Minimum-wage basis, coverage, training, and legally conditional gender pay gap |
 | B11 | Corruption and bribery | User-reported convictions and fines in the reporting period; explicit zero differs from missing |
 
@@ -173,7 +173,7 @@ Do not emit a probabilistic decision-confidence score in V1. Show evidence cover
 
 ## 8. Standards and reference notes
 
-- [EFRAG VSME official publication](https://knowledgehub.efrag.org/eng/interactive/voluntary-standard/standard-for-voluntary-use/voluntary-standard-official-journal-publication)
+- [Official Journal — Commission Delegated Regulation (EU) 2026/1560, EUR-Lex](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1560)
 - [GHG Protocol Corporate Standard](https://ghgprotocol.org/corporate-standard), [Scope 2 Guidance](https://ghgprotocol.org/scope-2-guidance), [Scope 3 Calculation Guidance](https://ghgprotocol.org/scope-3-calculation-guidance-2)
 - [IFRS S1](https://www.ifrs.org/issued-standards/ifrs-sustainability-standards-navigator/ifrs-s1-general-requirements/) and [IFRS S2](https://www.ifrs.org/issued-standards/ifrs-sustainability-standards-navigator/ifrs-s2-climate-related-disclosures/) are investor-focused standards, not an SME readiness certification.
 - [IFRS for SMEs](https://www.ifrs.org/issued-standards/ifrs-for-smes/): select the edition and effective date appropriate to the reporting jurisdiction and period; do not assume one edition applies globally.

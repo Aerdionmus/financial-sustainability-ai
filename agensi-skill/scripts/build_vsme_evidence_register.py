@@ -11,9 +11,11 @@ from pathlib import Path
 
 INPUT_SCHEMA = "vsme-evidence-input.v1"
 OUTPUT_SCHEMA = "vsme-evidence-register.v1"
+OUTPUT_SCHEMA_V2 = "vsme-evidence-register.v2"
 STANDARD_ID = "EU-VSME"
 STANDARD_VERSION = "2026 Official Journal publication"
 PUBLICATION_DATE = "2026-09-21"
+OFFICIAL_JOURNAL_URL = "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1560"
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 MAX_ITEMS = 100_000
@@ -1246,6 +1248,592 @@ def calculate_register(data):
     )
 
 
+def _regulatory_reference(reference_id, location, title):
+    return {
+        "id": reference_id,
+        "instrument": "Commission Delegated Regulation (EU) 2026/1560",
+        "celex": "32026R1560",
+        "location": location,
+        "title": title,
+        "url": OFFICIAL_JOURNAL_URL,
+    }
+
+
+def _v2_limitation(
+    limitation_id, category, affected_scope, state, user_impact, reference=None
+):
+    return {
+        "id": limitation_id,
+        "category": category,
+        "affected_scope": affected_scope,
+        "state": state,
+        "user_impact": user_impact,
+        "reference": reference,
+    }
+
+
+def _v2_regulatory_references():
+    return {
+        "annex_i_voluntary_standard": _regulatory_reference(
+            "annex-i",
+            "Annex I — Voluntary Standard",
+            "Voluntary Standard",
+        ),
+        "scope_and_employee_threshold": _regulatory_reference(
+            "annex-i-paragraph-2",
+            "Annex I, paragraph 2",
+            "Objective of this Standard and to which undertakings it applies",
+        ),
+        "modules": _regulatory_reference(
+            "annex-i-paragraphs-6-7",
+            "Annex I, paragraphs 6–7",
+            "Basic and Comprehensive Modules",
+        ),
+        "module_selection": _regulatory_reference(
+            "annex-i-paragraph-27",
+            "Annex I, paragraph 27",
+            "Selected reporting option",
+        ),
+        "information_omission": _regulatory_reference(
+            "annex-i-paragraph-22",
+            "Annex I, paragraph 22",
+            "Omission of information",
+        ),
+        "b1_omission_disclosure": _regulatory_reference(
+            "annex-i-paragraph-22-b1",
+            "Annex I, paragraph 22",
+            "Disclosure of omitted information",
+        ),
+        "b3_total_energy": _regulatory_reference(
+            "annex-i-paragraph-32",
+            "Annex I, paragraph 32",
+            "B3 — Total energy consumption",
+        ),
+        "b3_greenhouse_gas": _regulatory_reference(
+            "annex-i-paragraph-33",
+            "Annex I, paragraph 33",
+            "B3 — Greenhouse gas emissions",
+        ),
+        "b9_fatalities": _regulatory_reference(
+            "annex-i-paragraph-41-b",
+            "Annex I, paragraph 41(b)",
+            "B9 — Fatalities subject to legal restrictions",
+        ),
+        "appendix_c_financial_market_participants": _regulatory_reference(
+            "annex-i-appendix-c",
+            "Annex I, Appendix C",
+            "Background information for financial market participants",
+        ),
+        "annex_ii_value_chain_cap": _regulatory_reference(
+            "annex-ii",
+            "Annex II",
+            "List of disclosures covered by the value chain cap",
+        ),
+    }
+
+
+def _v2_static_limitations(references):
+    return {
+        "implementation": [
+            _v2_limitation(
+                "basic-module-register-only",
+                "module_scope",
+                ["Basic Module B1–B11", "Comprehensive Module C1–C9"],
+                "known_limitation",
+                "The component generates the Basic evidence register only; it does not generate Comprehensive Module datapoints.",
+                references["modules"],
+            ),
+            _v2_limitation(
+                "catalogue-not-fully-reconciled",
+                "catalogue_scope",
+                ["Basic Module B1–B11"],
+                "known_limitation",
+                "The embedded catalogue is not an exhaustive legal applicability catalogue; review the Official Journal text.",
+                references["annex_i_voluntary_standard"],
+            ),
+            _v2_limitation(
+                "eligibility-not-determined",
+                "eligibility",
+                ["entity_context.average_employee_count_preceding_financial_year"],
+                "known_limitation",
+                "The component reports only a comparison with the stated employee threshold and does not determine overall undertaking eligibility.",
+                references["scope_and_employee_threshold"],
+            ),
+            _v2_limitation(
+                "legal-applicability-not-determined",
+                "applicability",
+                ["evidence_items[].status=not_applicable"],
+                "known_limitation",
+                "The component validates supplied fields but does not establish substantive legal applicability.",
+                references["annex_i_voluntary_standard"],
+            ),
+            _v2_limitation(
+                "energy-not-calculated",
+                "calculation_scope",
+                ["B3.total_energy_consumption_mwh", "B3.energy_consumption_breakdown"],
+                "known_limitation",
+                "Supplied energy values are recorded; no conversions or energy totals are calculated.",
+                references["b3_total_energy"],
+            ),
+            _v2_limitation(
+                "greenhouse-gas-emissions-not-calculated",
+                "calculation_scope",
+                [
+                    "B3.scope1_gross_ghg_emissions_tco2eq",
+                    "B3.scope2_location_based_gross_ghg_emissions_tco2eq",
+                ],
+                "known_limitation",
+                "Supplied emissions values are recorded; no factors or emissions calculations are performed.",
+                references["b3_greenhouse_gas"],
+            ),
+        ],
+        "not_assessed": [
+            _v2_limitation(
+                "disclosure-completeness-not-assessed",
+                "completeness",
+                ["Basic Module B1–B11", "Comprehensive Module C1–C9"],
+                "not_assessed",
+                "Generated catalogue records and evidence counts do not establish completeness of an undertaking's reporting.",
+                references["modules"],
+            ),
+            _v2_limitation(
+                "as-of-date-consistency-not-assessed",
+                "temporal_consistency",
+                ["entity_context.reporting_date", "evidence_items[].as_of_date"],
+                "not_assessed",
+                "A differing evidence as_of_date is shown for review; no universal equality or consistency rule is applied.",
+                None,
+            ),
+            _v2_limitation(
+                "b9-legal-restriction-not-assessed",
+                "legal_restriction",
+                ["B9.fatalities_work_related_accidents_and_ill_health"],
+                "not_assessed",
+                "The component does not decide whether a legal restriction applies to supplied fatalities information.",
+                references["b9_fatalities"],
+            ),
+            _v2_limitation(
+                "value-chain-cap-not-applied",
+                "value_chain_cap",
+                ["Annex II disclosures"],
+                "not_assessed",
+                "The component does not determine or enforce value-chain-cap requests.",
+                references["annex_ii_value_chain_cap"],
+            ),
+        ],
+        "input_specific": [],
+    }
+
+
+def _v2_employee_scope(entity, data_quality, references):
+    employee_average = entity.get("average_employee_count_preceding_financial_year")
+    employee_decimal = (
+        Decimal(employee_average)
+        if isinstance(employee_average, str) and _decimal(employee_average)
+        else None
+    )
+    invalid_count = any(
+        issue.get("code") == "invalid_employee_count_context"
+        for issue in data_quality.get("issues", [])
+    )
+    if employee_average is None:
+        provenance_status = "not_provided"
+        comparison = "not_assessed"
+        verification = "not_assessed"
+    elif employee_decimal is None or employee_decimal < 0 or invalid_count:
+        provenance_status = "invalid_input"
+        comparison = "not_assessed"
+        verification = "not_assessed"
+    else:
+        source_references = entity.get("average_employee_count_source_references") or []
+        complete_provenance = (
+            isinstance(source_references, list)
+            and bool(source_references)
+            and all(_text(reference) for reference in source_references)
+            and _text(entity.get("average_employee_count_confirmation_reference"))
+            and _timestamp(entity.get("average_employee_count_confirmed_at"))
+        )
+        provenance_status = (
+            "complete_user_supplied" if complete_provenance
+            else "incomplete_user_supplied"
+        )
+        comparison = (
+            "at_or_below_threshold"
+            if employee_decimal <= Decimal("1000")
+            else "above_threshold"
+        )
+        verification = "not_independently_verified"
+    return {
+        "input_field": "average_employee_count_preceding_financial_year",
+        "reported_average": employee_average if comparison != "not_assessed" else None,
+        "provenance": (
+            "user_declared" if comparison != "not_assessed" else "not_assessed"
+        ),
+        "provenance_status": provenance_status,
+        "verification": verification,
+        "threshold": "1000",
+        "comparison": comparison,
+        "overall_eligibility": "not_assessed",
+        "reference": references["scope_and_employee_threshold"],
+    }
+
+
+def _v2_evidence_coverage(data, report):
+    evidence_items = (
+        data.get("evidence_items")
+        if isinstance(data, dict) and isinstance(data.get("evidence_items"), list)
+        else []
+    )
+    linked_count = sum(
+        isinstance(item, dict)
+        and (item.get("disclosure_id"), item.get("datapoint_id")) in DP_LOOKUP
+        for item in evidence_items
+    )
+    catalogue_record_count = sum(
+        len(datapoint["records"])
+        for disclosure in report["disclosures"]
+        for datapoint in disclosure["datapoints"]
+    )
+    return {
+        "catalogue_records_generated": len(DP_LOOKUP),
+        "catalogue_record_count_semantics": (
+            "One embedded catalogue entry per Basic Module datapoint; this is not a count of supplied evidence."
+        ),
+        "record_instances_emitted": catalogue_record_count,
+        "record_instances_by_status": report["evidence_inventory"]["by_status"],
+        "status_count_scope": (
+            "Counts cover emitted generated defaults from the catalogue, entity-context records, and supplied evidence records retained in the register; they do not count every supplied input item or measure evidence completeness."
+        ),
+        "evidence_records_supplied": report["data_quality"]["input_item_count"],
+        "evidence_records_linked_to_disclosures": linked_count,
+        "linked_count_semantics": (
+            "Input items whose disclosure and datapoint identifiers match the embedded Basic Module catalogue; this is not a validity or completeness result."
+        ),
+        "disclosure_completeness": {
+            "state": "not_assessed",
+            "disclosure_ids": list(CATALOGUE),
+        },
+    }
+
+
+def _v2_temporal_assessment(data, report, references):
+    entity = report["entity_context"]
+    period_start = entity.get("reporting_period_start")
+    period_end = entity.get("reporting_period_end")
+    reporting_date = entity.get("reporting_date")
+    dates_valid = all(_iso_date(value) for value in (period_start, period_end))
+    period_order_valid = dates_valid and period_start <= period_end
+    reporting_date_valid = _iso_date(reporting_date)
+    entity_input = data.get("entity_context") if isinstance(data, dict) else None
+    entity_date_validation_ran = (
+        isinstance(entity_input, dict)
+        and not (set(entity_input) - ENTITY_FIELDS)
+    )
+    evidence_items = (
+        data.get("evidence_items")
+        if isinstance(data, dict) and isinstance(data.get("evidence_items"), list)
+        else None
+    )
+    bounded_evidence_items = (
+        evidence_items
+        if evidence_items is not None and len(evidence_items) <= MAX_ITEMS
+        else None
+    )
+    evidence_date_validation_ran = (
+        bounded_evidence_items is not None
+        and any(isinstance(item, dict) for item in bounded_evidence_items)
+    )
+    checks_performed = []
+    checks_not_performed = [
+        {
+            "id": "as-of-date-consistency",
+            "state": "not_assessed",
+            "affected_scope": [
+                "entity_context.reporting_date",
+                "evidence_items[].as_of_date",
+            ],
+        },
+        {
+            "id": "legal-effect-of-reporting-date-comparison",
+            "state": "not_assessed",
+            "affected_scope": ["entity_context.reporting_date"],
+        },
+    ]
+    if entity_date_validation_ran or evidence_date_validation_ran:
+        checks_performed.append({
+            "id": "date-format-validation",
+            "state": "performed",
+            "result": "see_data_quality",
+        })
+    else:
+        reason = (
+            "No parsed JSON object was available for date-format validation."
+            if not isinstance(data, dict)
+            else "No structurally valid entity context or evidence item object was available for date-format validation."
+        )
+        checks_not_performed.append({
+            "id": "date-format-validation",
+            "state": "not_assessed",
+            "reason": reason,
+        })
+
+    has_comparable_evidence_period = (
+        bounded_evidence_items is not None
+        and period_order_valid
+        and any(
+            isinstance(item, dict)
+            and _iso_date(item.get("period_start"))
+            and _iso_date(item.get("period_end"))
+            for item in bounded_evidence_items
+        )
+    )
+    if has_comparable_evidence_period:
+        checks_performed.append({
+            "id": "evidence-period-alignment",
+            "state": "performed",
+            "result": "see_data_quality",
+        })
+    else:
+        if not isinstance(data, dict):
+            reason = "No parsed JSON object was available for evidence-period alignment."
+        elif not period_order_valid:
+            reason = "A valid, ordered entity reporting period was not available for comparison."
+        elif bounded_evidence_items is None:
+            reason = "No bounded evidence_items array was available for alignment checks."
+        else:
+            reason = "No evidence item with a complete, valid period was available for comparison."
+        checks_not_performed.append({
+            "id": "evidence-period-alignment",
+            "state": "not_assessed",
+            "reason": reason,
+        })
+    if reporting_date_valid and period_order_valid:
+        in_period = period_start <= reporting_date <= period_end
+        checks_performed.append({
+            "id": "reporting-date-period-boundary-comparison",
+            "state": "performed",
+            "result": "within_declared_period" if in_period else "outside_declared_period",
+            "legal_determination": "not_assessed",
+            "reference": None,
+        })
+        potential_inconsistencies = [] if in_period else [{
+            "id": "reporting-date-outside-declared-period",
+            "state": "review_warning",
+            "reporting_date": reporting_date,
+            "reporting_period_start": period_start,
+            "reporting_period_end": period_end,
+            "legal_determination": "not_assessed",
+        }]
+    else:
+        potential_inconsistencies = []
+        checks_not_performed.append({
+            "id": "reporting-date-period-boundary-comparison",
+            "state": "not_assessed",
+            "reason": "A valid reporting date and ordered reporting-period boundaries are required.",
+            "reference": references["annex_i_voluntary_standard"],
+        })
+
+    evidence_as_of_date_comparisons = []
+    temporal_evidence_items = evidence_items if evidence_items is not None else []
+    if reporting_date_valid:
+        for input_index, item in enumerate(temporal_evidence_items, start=1):
+            if (
+                not isinstance(item, dict)
+                or item.get("reporting_treatment") == "omitted_under_standard_exception"
+            ):
+                continue
+            as_of_date = item.get("as_of_date")
+            if _iso_date(as_of_date) and as_of_date != reporting_date:
+                evidence_as_of_date_comparisons.append({
+                    "input_index": input_index,
+                    "disclosure_id": item.get("disclosure_id"),
+                    "datapoint_id": item.get("datapoint_id"),
+                    "as_of_date": as_of_date,
+                    "reporting_date": reporting_date,
+                    "comparison": "different",
+                    "consistency_assessment": "not_assessed",
+                })
+    if isinstance(data, dict) and any(
+        isinstance(item, dict)
+        and item.get("reporting_treatment") == "omitted_under_standard_exception"
+        for item in evidence_items
+    ):
+        checks_performed.append({
+            "id": "omission-reassessment-date",
+            "state": "performed",
+            "result": "see_data_quality",
+            "reference": references["information_omission"],
+        })
+    return {
+        "checks_performed": checks_performed,
+        "checks_not_performed": checks_not_performed,
+        "potential_inconsistencies": potential_inconsistencies,
+        "evidence_as_of_date_comparisons": evidence_as_of_date_comparisons,
+    }
+
+
+def _v2_add_input_specific_limitations(data, employee_scope, temporal, references):
+    limitations = []
+    if employee_scope["comparison"] == "above_threshold":
+        limitations.append(_v2_limitation(
+            "employee-average-exceeds-stated-threshold",
+            "employee_scope",
+            ["entity_context.average_employee_count_preceding_financial_year"],
+            "warning",
+            "The supplied average exceeds the Annex I paragraph 2 employee threshold; this is not an overall eligibility determination.",
+            references["scope_and_employee_threshold"],
+        ))
+    if employee_scope["provenance_status"] == "incomplete_user_supplied":
+        limitations.append(_v2_limitation(
+            "employee-average-provenance-incomplete",
+            "provenance",
+            ["entity_context.average_employee_count_preceding_financial_year"],
+            "warning",
+            "The contract field is present but its user-supplied provenance is incomplete; the comparison is not independently verified.",
+            references["scope_and_employee_threshold"],
+        ))
+    if isinstance(data, dict):
+        b3_not_applicable_count = sum(
+            isinstance(item, dict)
+            and item.get("disclosure_id") == "B3"
+            and item.get("datapoint_id") == "total_energy_consumption_mwh"
+            and item.get("status") == "not_applicable"
+            for item in data.get("evidence_items", [])
+        ) if isinstance(data.get("evidence_items"), list) else 0
+        if b3_not_applicable_count:
+            limitations.append(_v2_limitation(
+                "b3-total-energy-not-applicable-assertion",
+                "applicability",
+                ["B3.total_energy_consumption_mwh"],
+                "warning",
+                "The user-declared not_applicable status does not establish paragraph 32's voluntary treatment for undertakings with 10 employees or fewer.",
+                references["b3_total_energy"],
+            ))
+    if temporal["potential_inconsistencies"]:
+        limitations.append(_v2_limitation(
+            "reporting-date-outside-period",
+            "temporal_consistency",
+            ["entity_context.reporting_date", "entity_context.reporting_period_start", "entity_context.reporting_period_end"],
+            "warning",
+            "The reporting date falls outside the declared reporting period; review the dates. No legal invalidity determination is made.",
+            None,
+        ))
+    return limitations
+
+
+def _v2_enrich_report(data, report):
+    references = _v2_regulatory_references()
+    entity = report["entity_context"]
+    selected_module = entity.get("selected_module")
+    option_valid = selected_module in {
+        "option_a_basic_only",
+        "option_b_basic_and_comprehensive",
+    }
+    report["schema_version"] = OUTPUT_SCHEMA_V2
+    report["standard"]["regulatory_references"] = references
+
+    report["module_coverage"] = {
+        "selection": {
+            "value": selected_module if option_valid else None,
+            "provenance": "user_declared" if option_valid else "not_provided_or_invalid",
+            "verification": (
+                "not_independently_verified" if option_valid else "not_assessed"
+            ),
+            "reference": references["module_selection"],
+        },
+        "basic_module": {
+            "datapoints": "B1–B11",
+            "selected_by_option": True if option_valid else None,
+            "catalogue_record_generation": "generated",
+            "reporting_completeness": "not_assessed",
+        },
+        "comprehensive_module": {
+            "datapoints": "C1–C9",
+            "selected_by_option": (
+                selected_module == "option_b_basic_and_comprehensive"
+                if option_valid else None
+            ),
+            "catalogue_record_generation": "not_generated",
+            "reporting_completeness": "not_assessed",
+        },
+    }
+
+    for disclosure in report["disclosures"]:
+        if disclosure["disclosure_id"] != "B9":
+            continue
+        for datapoint in disclosure["datapoints"]:
+            if datapoint["datapoint_id"] == "fatalities_work_related_accidents_and_ill_health":
+                datapoint["legal_qualifier"] = {
+                    "text": "Subject to legal restrictions.",
+                    "reference": references["b9_fatalities"],
+                    "applicability_assessment": "not_assessed",
+                }
+                break
+
+    for disclosure in report["disclosures"]:
+        for datapoint in disclosure["datapoints"]:
+            for record in datapoint["records"]:
+                if record.get("status") == "not_applicable":
+                    record["provenance"] = "user_declared"
+                    record["verification"] = "not_independently_verified"
+
+    report["evidence_inventory"] = _v2_evidence_coverage(data, report)
+    report["employee_scope"] = _v2_employee_scope(
+        entity, report["data_quality"], references
+    )
+    report["temporal_assessment"] = _v2_temporal_assessment(
+        data, report, references
+    )
+    report["limitations"] = _v2_static_limitations(references)
+    if isinstance(data, dict) and isinstance(data.get("evidence_items"), list) and any(
+        isinstance(item, dict)
+        and item.get("reporting_treatment") == "omitted_under_standard_exception"
+        for item in data["evidence_items"]
+    ):
+        report["limitations"]["not_assessed"].append(_v2_limitation(
+            "paragraph-22-omission-legal-grounds-not-assessed",
+            "omission_legal_grounds",
+            ["evidence_items[].reporting_treatment=omitted_under_standard_exception"],
+            "not_assessed",
+            "The component records the supplied paragraph 22 omission treatment but does not determine whether its legal grounds are satisfied.",
+            references["information_omission"],
+        ))
+    report["limitations"]["input_specific"] = _v2_add_input_specific_limitations(
+        data, report["employee_scope"], report["temporal_assessment"], references
+    )
+    if report["analysis_status"] == "generated" and report["limitations"]["input_specific"]:
+        report["analysis_status"] = "generated_with_warnings"
+    return report
+
+
+def _limited_v2(data, report):
+    report = _v2_enrich_report(data, report)
+    if len(_serialize(report)) <= MAX_OUTPUT_BYTES:
+        return report
+    temporal_checks = report["temporal_assessment"]
+    fallback = _register(
+        report["entity_context"],
+        issues=[_issue("output_too_large", "Register output exceeds the configured size limit.")],
+        register_status="invalid_input",
+        input_item_count=report["data_quality"]["input_item_count"],
+    )
+    fallback = _v2_enrich_report(None, fallback)
+    fallback_temporal = fallback["temporal_assessment"]
+    fallback_temporal["checks_performed"] = [
+        {
+            **check,
+            "result": "details_omitted_output_limit",
+        }
+        for check in temporal_checks["checks_performed"]
+    ]
+    fallback_temporal["checks_not_performed"] = temporal_checks["checks_not_performed"]
+    return fallback
+
+
+def calculate_register_v2(data):
+    return _limited_v2(data, _limited(calculate_register(data)))
+
+
 def _reject_json_number(_value):
     raise ValueError("JSON numbers must be represented as decimal strings")
 
@@ -1304,13 +1892,22 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Build a VSME evidence register from vsme-evidence-input.v1."
     )
+    parser.add_argument(
+        "--output-version",
+        choices=("v1", "v2"),
+        default="v1",
+        help="Output contract version (default: v1)",
+    )
     parser.add_argument("json_file", help="Path to a VSME evidence input JSON package")
     args = parser.parse_args(argv)
     data, read_issue, exit_code = _read_file(args.json_file)
     report = calculate_register(data) if read_issue is None else _register(
         issues=[read_issue], register_status="invalid_input"
     )
-    report = _limited(report)
+    if args.output_version == "v1":
+        report = _limited(report)
+    else:
+        report = _limited_v2(data, _limited(report))
     sys.stdout.write(_serialize(report) + "\n")
     if exit_code is not None:
         return exit_code

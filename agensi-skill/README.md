@@ -108,22 +108,58 @@ Expected behavior is summarized in [the P1.4 operational test cases](docs/produc
 
 ## 2026 VSME Basic evidence register
 
-`scripts/build_vsme_evidence_register.py` consumes a canonical `vsme-evidence-input.v1` JSON package and emits a `vsme-evidence-register.v1` record for each datapoint in its embedded Basic Module B1–B11 catalogue:
+`scripts/build_vsme_evidence_register.py` consumes `vsme-evidence-input.v1`.
+It emits `vsme-evidence-register.v1` by default, preserving the existing V1
+contract, or emits the additive `vsme-evidence-register.v2` contract when
+explicitly selected:
 
 ```text
 python3 scripts/build_vsme_evidence_register.py examples/vsme_evidence_input.json
+python3 scripts/build_vsme_evidence_register.py --output-version v2 examples/vsme_evidence_input.json
 ```
 
-The embedded catalogue is based on the 2026 Official Journal publication but has not been fully reconciled line by line against Annex C. CSV validation and candidate mapping do not create confirmed disclosure evidence; a user/adviser must assemble and confirm the JSON handoff. Evidence references are inert identifiers and are not opened or fetched. Status (`available`, `partially_available`, `missing`, `not_applicable`, `unable_to_assess`) is separate from reporting treatment (`reported`, `not_reported_voluntary`, `omitted_under_standard_exception`, `undetermined`). Missing evidence is not zero, conditional datapoints default to unable-to-assess, and size-dependent voluntary treatment is never inferred from employee count.
+The embedded catalogue is based on Commission Delegated Regulation (EU)
+2026/1560, Annex I — Voluntary Standard, but has not been fully reconciled line
+by line and must not be treated as exhaustive. Annex I, Appendix C contains
+background information for financial market participants; Annex II contains
+value-chain-cap datapoints. CSV validation and candidate mapping do not create
+confirmed disclosure evidence; a user/adviser must assemble and confirm the
+JSON handoff. Evidence references are inert identifiers and are not opened or
+fetched. Status (`available`, `partially_available`, `missing`,
+`not_applicable`, `unable_to_assess`) is separate from reporting treatment
+(`reported`, `not_reported_voluntary`, `omitted_under_standard_exception`,
+`undetermined`). Missing evidence is not zero, conditional datapoints default
+to unable-to-assess, and size-dependent voluntary treatment is never inferred
+from employee count.
 
-The tool is an evidence organizer/register generator, not a legal applicability engine or compliance assessment. It does not certify VSME compliance, determine complete undertaking eligibility, guarantee disclosure completeness, provide audit assurance, or fully validate every Annex C applicability rule. It records only supplied values, performs no emissions/energy calculation, and does not emit a readiness or confidence score. Information omitted under the Standard's exception requires a B1 cross-reference; omitted values, units, dimensions, boundary, applicability details, notes, and evidence references are excluded from output. Workforce and health-and-safety inputs must remain aggregate.
+The tool is an evidence organizer/register generator, not a legal applicability
+engine or compliance assessment. It does not certify VSME compliance,
+determine complete undertaking eligibility, guarantee disclosure completeness,
+provide audit assurance, or fully validate every Annex I applicability rule.
+It records only supplied values, performs no emissions/energy calculation,
+and does not emit a readiness or confidence score. Information omitted under
+the Standard's paragraph 22 exception requires a B1 cross-reference; omitted
+values, units, dimensions, boundary, applicability details, notes, and
+evidence references are excluded from output. Workforce and health-and-safety
+inputs must remain aggregate.
 
-Known limitations:
+V2 adds structured limitations, records user-declared `not_applicable` as
+unverified, reports Option A/B and Basic/Comprehensive generation separately,
+and distinguishes generated catalogue records from supplied and linked
+evidence. Option B does not cause this component to generate Comprehensive
+datapoints; disclosure completeness remains `not_assessed`. V2 compares only
+the entity's explicit preceding-year average employee field to the 1,000
+threshold in Annex I, paragraph 2 and never determines overall eligibility.
+This threshold is separate from Annex II's 10-employee value-chain-cap
+categories.
 
-- B3 total-energy `not_applicable` records are checked for required input fields, but the tool does not verify whether the datapoint is substantively applicable to the undertaking.
-- Dates are checked for valid format, and supplied evidence periods must agree with the entity reporting period. The tool does not check that the entity reporting date falls within that period or that an evidence `as_of_date` is consistent with the reporting date.
-- Selecting Option B, including at 5,000 employees, does not trigger a complete undertaking-eligibility check or generate Comprehensive Module datapoints; this component generates the Basic Module register only.
-- The embedded catalogue has not received a complete line-by-line reconciliation against Annex C, so its datapoints and applicability handling must not be treated as exhaustive.
+V2 warns, without making legal determinations, when the reporting date is
+outside the declared period, when the supplied average exceeds 1,000, when
+employee provenance is incomplete, and when B3 total-energy is declared
+`not_applicable` without establishing paragraph 32's voluntary treatment for
+undertakings with 10 employees or fewer. Different evidence `as_of_date`
+values are shown for review; they are not required to equal the reporting
+date.
 
 Limits are 5 MiB input, 100,000 evidence items, 2,048 characters per text value, and 10 MiB serialized output. CLI exits `0` for generated registers including warnings, `4` for invalid input or limits, `5` for unreadable/non-UTF-8 input, and `2` for usage errors. The full contract, catalogue, omissions, and limitations are in [VSME_EVIDENCE_SPEC.md](docs/product/VSME_EVIDENCE_SPEC.md); expected scenarios are in [VSME_TEST_CASES.md](docs/product/VSME_TEST_CASES.md).
 

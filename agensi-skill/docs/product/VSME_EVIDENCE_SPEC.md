@@ -2,12 +2,11 @@
 
 ## Purpose and normative baseline
 
-`build_vsme_evidence_register.py` converts `vsme-evidence-input.v1` into `vsme-evidence-register.v1`. It records user-supplied evidence and gaps for the Basic Module B1–B11. It is not a legal applicability engine, compliance assessment, certification, or assurance tool.
+`build_vsme_evidence_register.py` converts `vsme-evidence-input.v1` into `vsme-evidence-register.v1` by default, or into `vsme-evidence-register.v2` when explicitly selected. Both record user-supplied evidence and gaps for the Basic Module B1–B11. V2 adds structured limitations, module and evidence-coverage semantics, and temporal/scope observations; it does not change the input contract or make legal determinations.
 
 The catalogue is based on Commission Delegated Regulation (EU) 2026/1560, OJ L, 21 September 2026, paragraphs 27–43. The 2025 Recommendation is not the implementation baseline.
 
-- [EFRAG Knowledge Hub — 2026 official journal publication](https://knowledgehub.efrag.org/eng/interactive/voluntary-standard/standard-for-voluntary-use/voluntary-standard-official-journal-publication)
-- [Commission Delegated Regulation (EU) 2026/1560 — EUR-Lex](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1560)
+- [Official Journal — Commission Delegated Regulation (EU) 2026/1560, EUR-Lex](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1560)
 
 The Standard is voluntary and intended for undertakings that do not exceed an average of 1,000 employees in the preceding financial year. Applying the Basic Module is a prerequisite for the Comprehensive Module. The script records user-declared entity context and selected option; it does not determine eligibility, applicability, or compliance. The B1 compliance declaration must be supplied by the user, is labelled unverified, and is never generated, inferred, endorsed, or certified by the script.
 
@@ -16,25 +15,35 @@ The Standard is voluntary and intended for undertakings that do not exceed an av
 This component organizes supplied evidence into a Basic Module register. It
 does not certify VSME compliance, determine complete undertaking eligibility,
 guarantee disclosure completeness, provide audit assurance, or fully validate
-every Annex C applicability rule. Selecting Option B does not make this
-component generate Comprehensive Module datapoints; it emits the Basic Module
-register only.
+every applicability rule in Annex I — Voluntary Standard. Selecting Option B
+does not make this component generate Comprehensive Module datapoints; it
+emits the Basic Module register only.
 
 The following limitations are known:
 
 - B3 total-energy `not_applicable` records are checked for required input
   fields, but the script does not determine whether that datapoint is
-  substantively applicable to the undertaking.
+  substantively applicable. V2 warns that a user assertion does not establish
+  paragraph 32's voluntary treatment for undertakings with 10 employees or
+  fewer.
 - Dates are validated as ISO calendar dates, and supplied evidence periods
-  must agree with the entity reporting period. The script does not check that
-  the entity reporting date falls within that period or that an evidence
-  `as_of_date` is consistent with the reporting date.
+  must agree with the entity reporting period. V2 compares a valid reporting
+  date with the declared period and emits a non-fatal review warning if it is
+  outside; this is not a legal invalidity determination. V2 reports differing
+  evidence `as_of_date` values but does not require them to equal the reporting
+  date or assess their consistency.
 - Option B selection, including for an entity reporting 5,000 employees, does
   not trigger a complete undertaking-eligibility check or produce
   Comprehensive Module datapoints.
 - The embedded catalogue has not been fully reconciled line by line against
-  Annex C; its datapoints and applicability handling must not be treated as
-  exhaustive.
+  Annex I — Voluntary Standard; its datapoints and applicability handling must
+  not be treated as exhaustive.
+
+Regulatory references in V2 distinguish Annex I — Voluntary Standard, Annex I,
+Appendix C — financial-market-participant background information, and Annex II
+— value-chain-cap datapoints. The component does not apply the Annex II
+value-chain cap. The average-employee threshold in Annex I, paragraph 2 is
+separate from Annex II's 10-employee value-chain-cap categories.
 
 ## Embedded Basic Module catalogue
 
@@ -50,7 +59,7 @@ Each listed item has a separate evidence record and status. `conditional_on_acti
 | B6 / 36–37 | Total water withdrawal; consumption for significantly water-consuming production processes; water consumed at water-stress sites; separate supporting withdrawal/discharge source values | Withdrawal is essential with a separate size exception for undertakings with 10 or fewer employees. Consumption and water-stress datapoints are activity-conditional and also carry that separate size exception. No significance, water stress, or withdrawal-minus-discharge calculation is inferred |
 | B7 / 38–39 | Whether/how circular-economy principles are applied; total, hazardous, and non-hazardous waste; waste diverted to recycling/preparation for reuse; annual mass-flow of relevant materials | Preserve each datapoint's essential or activity-conditional base requirement and the separate size exception for undertakings with 10 or fewer employees. Annual mass-flow remains activity-conditional |
 | B8 / 40 | Employee count by temporary/permanent contract type and gender; employment-contract country when operating in multiple countries | The overall employee count is B1 context, not an additional B8 datapoint. B8 contains only the required aggregate breakdowns; country breakdown is conditional on multi-country operations |
-| B9 / 41 | Number and rate of recordable work-related accidents; fatalities from recordable accidents and ill health, subject to legal restrictions | Essential, subject to legal restrictions; rates retain denominator definition and methodology; no incident narratives or medical details |
+| B9 / 41 | Number and rate of recordable work-related accidents; fatalities from recordable accidents and ill health | Essential; the legal-restriction qualifier applies specifically to fatalities under paragraph 41(b), not to accident counts or rates. Rates retain denominator definition and methodology; no incident narratives or medical details |
 | B10 / 42 | Minimum-wage position by country/basis; gender pay gap; collective-bargaining coverage; annual training hours per employee | Pay gap is conditional on an existing EU or national legal reporting requirement. Other listed datapoints are essential |
 | B11 / 43 | Convictions and total fines for anti-corruption/anti-bribery violations during the reporting period | Conditional on convictions/fines occurring; user-confirmed zero remains a reported zero |
 
@@ -80,7 +89,7 @@ The root object has exactly:
 }
 ```
 
-`reporting_basis` is `individual` or `consolidated`. `selected_module` is `option_a_basic_only` or `option_b_basic_and_comprehensive`. Employee count, financial values, and all other numbers are decimal strings; the script rejects JSON numeric tokens, including floats and integers. To establish a B3/B6/B7 size treatment, provide `average_employee_count_source_references`, `average_employee_count_confirmation_reference`, and timezone-qualified `average_employee_count_confirmed_at` with the preceding-year average. These fields are provenance for the explicit threshold check, not an independent legal eligibility determination. The employee average never changes the catalogue's base `requirement_class`.
+`reporting_basis` is `individual` or `consolidated`. `selected_module` is `option_a_basic_only` or `option_b_basic_and_comprehensive`. Employee count, financial values, and all other numbers are decimal strings; the script rejects JSON numeric tokens, including floats and integers. To establish a B3/B6/B7 size treatment, provide `average_employee_count_source_references`, `average_employee_count_confirmation_reference`, and timezone-qualified `average_employee_count_confirmed_at` with the preceding-year average. These fields are user-supplied provenance for the explicit threshold checks, not independent verification or a legal eligibility determination. V2 compares only this contract field with the 1,000-employee threshold in Annex I, paragraph 2 and reports incomplete provenance; it never infers the average from B1/B8 datapoints. The employee average never changes the catalogue's base `requirement_class`.
 
 Each evidence item identifies `evidence_id`, `disclosure_id`, `datapoint_id`, one permitted `status`, and `reporting_treatment`. It may also contain `value_text`, `value_decimal`, `unit`, text-valued `dimensions`, `period_start`, `period_end`, `as_of_date`, `boundary`, multiple inert `evidence_references`, `applicability_basis`, `confirmation_reference`, `confirmed_at`, `omission_category`, `omission_review_date`, `omission_still_applicable`, `declaration_attested`, `declared_option`, and `notes`. Optional item fields may be omitted. A B1 `compliance_statement` must be an explicit user-provided statement, preserve its text verbatim, include a source and confirmation reference, and attest the declared Option A or B. It is labelled `user_reported_unverified`; an inconsistent or missing declaration is not generated or repaired. One item represents one dimensional instance; provide separate items for different sites, pollutants, workforce categories, or waste classes.
 
@@ -140,14 +149,81 @@ Allowed categories are seriously prejudicial commercial position; trade secret/p
 
 ## Output contract: `vsme-evidence-register.v1`
 
-The output includes:
+V1 remains the default and its serialized output is backward-compatible:
 
 - `schema_version`, `analysis_status`, 2026 standard identity/version/publication date, and entity/reporting context.
 - All disclosures B1–B11, catalogue metadata, separate base requirement class and size treatment, and each datapoint's evidence records. Missing catalogue entries receive explicit default records.
 - `evidence_inventory` counts by status and disclosure.
 - `data_quality` counts, duplicate/conflict groups, input issues, and invalid-item diagnostics.
-- Aggregate `source_references` and limitations.
+- Aggregate `source_references` and the existing string-list `limitations`.
 
 `analysis_status` is `generated`, `generated_with_warnings`, or `invalid_input`; it is a processing status, not a compliance/evidence score. No compliance, sustainability, confidence, certification, or assurance score is produced. CLI exit codes are `0` for a generated register (including warnings), `4` for invalid input/limit failures, `5` for unreadable or non-UTF-8 input, and `2` for usage errors. Input is limited to 5 MiB and 100,000 evidence items; serialized output is limited to 10 MiB.
 
 Workforce inputs must be aggregate; B8/B9 reject free-form values/notes for available records. B9 rate records retain denominator and methodology dimensions. Evidence references are treated as inert strings: they are never opened, fetched, or executed. The script uses only the Python standard library and imports no sibling modules.
+
+## Output contract: `vsme-evidence-register.v2`
+
+Select V2 explicitly; no automatic switching or fallback occurs:
+
+```text
+python3 scripts/build_vsme_evidence_register.py --output-version v2 examples/vsme_evidence_input.json
+```
+
+`--output-version {v1,v2}` defaults to `v1`. Unsupported versions are CLI
+usage errors. The input remains `vsme-evidence-input.v1`.
+
+V2 retains the V1 disclosures, records, and `data_quality`, and adds:
+
+- `limitations.implementation`, `limitations.not_assessed`, and
+  `limitations.input_specific`. Each limitation has a stable `id`, `category`,
+  `affected_scope`, `state`, `user_impact`, and `reference` (null when no
+  authoritative reference applies). Input validation issues remain in
+  `data_quality`; they are not duplicated as implementation limitations. When
+  an input contains paragraph 22 omission treatment, `limitations.not_assessed`
+  includes a scoped limitation stating that the component records the supplied
+  treatment but does not determine whether its legal grounds are satisfied.
+- User-declared `not_applicable` evidence keeps its status, basis, confirmation
+  reference, and timestamp, with `provenance: "user_declared"` and
+  `verification: "not_independently_verified"`. These fields do not
+  authenticate a person or establish legal applicability. B3 total-energy
+  `not_applicable` declarations receive a non-fatal paragraph 32 warning.
+- `module_coverage` identifies the selected Option A/B, Basic B1–B11
+  generation, and Comprehensive C1–C9 generation. Option B selects both
+  modules under paragraph 27, with Basic as a prerequisite under paragraph 7,
+  but this component still does not generate Comprehensive datapoints.
+  Reporting completeness remains `not_assessed`; no module is presented as
+  completed or compliant.
+- `employee_scope` compares only the explicitly contracted
+  `average_employee_count_preceding_financial_year` field with the Annex I,
+  paragraph 2 threshold of 1,000. Values above it and incomplete provenance
+  may produce non-fatal warnings. Verification remains
+  `not_independently_verified`; `overall_eligibility` is always
+  `not_assessed`. This is separate from Annex II's 10-employee value-chain-cap
+  categories.
+- `evidence_inventory` distinguishes the number of embedded catalogue
+  entries (`catalogue_records_generated`, one per Basic datapoint) from
+  emitted record instances, supplied evidence-item count, records linked by
+  catalogue identifiers, and disclosures whose completeness is
+  `not_assessed`. The supplied count includes rejected input items; linked
+  means the disclosure/datapoint identifiers match the embedded catalogue.
+  Status counts cover emitted generated defaults from the catalogue,
+  entity-context records, and supplied evidence records retained in the
+  register. They do not count every
+  supplied input item or represent evidence completeness.
+- `temporal_assessment` lists checks performed and not performed, flags a
+  reporting date outside the declared period as a non-fatal review warning,
+  and records evidence `as_of_date` differences without requiring equality
+  with the reporting date. Date comparison does not determine legal validity.
+- `standard.regulatory_references` distinguishes Annex I — Voluntary Standard,
+  Annex I, Appendix C — financial-market-participant background information,
+  and Annex II — value-chain-cap datapoints. The B9 legal qualifier appears
+  only on fatalities and cites Annex I, paragraph 41(b); applicability of a
+  legal restriction is not assessed.
+
+Paragraph 22 omission validation is unchanged: omitted information requires a
+current reassessment, confirmation reference/timestamp, matching reporting
+date, and a separate B1 cross-reference. The output continues to redact
+underlying omitted information and reassessment attestation details.
+
+The V1 and V2 golden outputs are `examples/vsme_evidence_output.json` and
+`examples/vsme_evidence_output_v2.json`, respectively.

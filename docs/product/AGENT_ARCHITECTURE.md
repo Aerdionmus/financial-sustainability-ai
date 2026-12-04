@@ -50,10 +50,16 @@ vsme-evidence-input.v1 JSON
 build_vsme_evidence_register.py (embedded 2026 B1–B11 catalogue)
         |
         v
-vsme-evidence-register.v1
+vsme-evidence-register.v1 (default)
+or vsme-evidence-register.v2 (--output-version v2)
 ```
 
 The CSV validator emits candidate family/column mappings and source-row references only. It does not create canonical disclosure evidence or a VSME register. The evidence-register script consumes explicit JSON, does not parse CSV or read evidence references, and imports no sibling scripts. Evidence status and reporting treatment remain separate; the tool organizes supplied evidence and makes no applicability, compliance, certification, or assurance decision. See [the complete P2.1 contract](./VSME_EVIDENCE_SPEC.md).
+
+V1 remains the backward-compatible default. V2 adds structured limitations,
+module/evidence coverage, employee-scope comparison, and temporal observations;
+it does not alter the V1 input contract or determine eligibility, applicability,
+disclosure completeness, or legal validity.
 
 ## 2. Responsibility boundaries
 
@@ -155,6 +161,6 @@ The existing Flask app and agent modules belong to the prototype baseline, not t
 ## 8. References
 
 - [Agensi packaging](https://www.agensi.io/docs/packaging)
-- [EFRAG VSME official publication](https://knowledgehub.efrag.org/eng/interactive/voluntary-standard/standard-for-voluntary-use/voluntary-standard-official-journal-publication)
+- [Official Journal — Commission Delegated Regulation (EU) 2026/1560, EUR-Lex](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32026R1560)
 - [GHG Protocol Corporate Standard](https://ghgprotocol.org/corporate-standard), [Scope 2 Guidance](https://ghgprotocol.org/scope-2-guidance), and [Scope 3 Calculation Guidance](https://ghgprotocol.org/scope-3-calculation-guidance-2)
 - [IFRS S1](https://www.ifrs.org/issued-standards/ifrs-sustainability-standards-navigator/ifrs-s1-general-requirements/) and [IFRS S2](https://www.ifrs.org/issued-standards/ifrs-sustainability-standards-navigator/ifrs-s2-climate-related-disclosures/)
