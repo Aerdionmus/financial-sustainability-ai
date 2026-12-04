@@ -1,0 +1,65 @@
+name: Agensi package CI
+
+on:
+  push:
+    paths:
+      - "agensi-skill/**"
+      - ".github/workflows/agensi-package.yml"
+  pull_request:
+    paths:
+      - "agensi-skill/**"
+      - ".github/workflows/agensi-package.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agensi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        working-directory: agensi-skill
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run all Agensi tests
+        run: python -m unittest discover -s tests -v
+      - name: Compile scripts and tests
+        run: python -m compileall -q scripts tests
+      - name: Import standalone scripts
+        run: |
+          python - <<'PY'
+          import importlib.util
+          from pathlib import Path
+
+          for script in sorted(Path("scripts").glob("*.py")):
+              spec = importlib.util.spec_from_file_location(script.stem, script)
+              if spec is None or spec.loader is None:
+                  raise RuntimeError(f"Cannot load {script}")
+              module = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(module)
+          PY
+      - name: Check CLI help
+        run: |
+          python scripts/analyze_dataset.py --help
+          python scripts/validate_financial_facts.py --help
+          python scripts/normalize_financial_facts.py --help
+          python scripts/calculate_financial_ratios.py --help
+          python scripts/calculate_operational_metrics.py --help
+          python scripts/build_vsme_evidence_register.py --help
+      - name: Execute each standalone script
+        run: |
+          python scripts/analyze_dataset.py examples/operational_transactions.csv
+          python scripts/validate_financial_facts.py examples/financial_facts_valid.json
+          python scripts/normalize_financial_facts.py examples/financial_facts_valid.json
+          python scripts/calculate_financial_ratios.py examples/financial_ratio_calculation_input.json
+          python scripts/calculate_operational_metrics.py examples/operational_events_input.json
+          python scripts/build_vsme_evidence_register.py examples/vsme_evidence_input.json
