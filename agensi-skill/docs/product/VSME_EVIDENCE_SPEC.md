@@ -11,6 +11,31 @@ The catalogue is based on Commission Delegated Regulation (EU) 2026/1560, OJ L, 
 
 The Standard is voluntary and intended for undertakings that do not exceed an average of 1,000 employees in the preceding financial year. Applying the Basic Module is a prerequisite for the Comprehensive Module. The script records user-declared entity context and selected option; it does not determine eligibility, applicability, or compliance. The B1 compliance declaration must be supplied by the user, is labelled unverified, and is never generated, inferred, endorsed, or certified by the script.
 
+## Scope and known limitations
+
+This component organizes supplied evidence into a Basic Module register. It
+does not certify VSME compliance, determine complete undertaking eligibility,
+guarantee disclosure completeness, provide audit assurance, or fully validate
+every Annex C applicability rule. Selecting Option B does not make this
+component generate Comprehensive Module datapoints; it emits the Basic Module
+register only.
+
+The following limitations are known:
+
+- B3 total-energy `not_applicable` records are checked for required input
+  fields, but the script does not determine whether that datapoint is
+  substantively applicable to the undertaking.
+- Dates are validated as ISO calendar dates, and supplied evidence periods
+  must agree with the entity reporting period. The script does not check that
+  the entity reporting date falls within that period or that an evidence
+  `as_of_date` is consistent with the reporting date.
+- Option B selection, including for an entity reporting 5,000 employees, does
+  not trigger a complete undertaking-eligibility check or produce
+  Comprehensive Module datapoints.
+- The embedded catalogue has not been fully reconciled line by line against
+  Annex C; its datapoints and applicability handling must not be treated as
+  exhaustive.
+
 ## Embedded Basic Module catalogue
 
 Each listed item has a separate evidence record and status. `conditional_on_activity`, `conditional_on_legal_requirement`, `conditional_on_event`, and `if_applicable` are not conclusions; until the user supplies a position, the generated record is `unable_to_assess`. `voluntary_for_10_or_less` is never inferred from employee count. Where a requirement is both activity-dependent and size-dependent, the catalogue carries the activity class and a separate `size_treatment`.

@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
@@ -13,7 +14,9 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from calculate_operational_metrics import (  # noqa: E402
     MAX_EVENTS,
     MAX_FILE_BYTES,
+    MAX_OUTPUT_BYTES,
     OUTPUT_SCHEMA,
+    _serialize,
     calculate_package,
     main,
 )
@@ -76,11 +79,68 @@ def ratio(report):
     return report["decline_rate"]
 
 
+def registry_entry(report, provenance_id):
+    return next(
+        item for item in report["provenance_registry"]
+        if item["provenance_id"] == provenance_id
+    )
+
+
+def diagnostic_entries(report, section):
+    return [
+        registry_entry(report, item["provenance_id"])
+        for item in report["data_quality"][section]
+    ]
+
+
+def invalid_record(report, index=0):
+    item = diagnostic_entries(report, "invalid_records")[index]
+    return {**item, "issues": item["validation_issues"]}
+
+
+def excluded_record(report, index=0):
+    return [
+        item for item in report["provenance_registry"]
+        if item["record_status"] == "excluded"
+    ][index]
+
+
 class OperationalMetricsTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
+
+    def assert_provenance_references_resolve(self, report):
+        registry = report["provenance_registry"]
+        identifiers = {item["provenance_id"] for item in registry}
+        self.assertEqual(len(identifiers), len(registry))
+        mapping_ids = {
+            field: {item["mapping_id"] for item in definitions}
+            for field, definitions in report["mapping_definitions"].items()
+        }
+
+        def verify(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key == "provenance_id":
+                        self.assertIn(item, identifiers)
+                    elif key in {
+                        "provenance_ids",
+                        "excluded_provenance_ids",
+                        "missing_duration_provenance_ids",
+                    }:
+                        self.assertTrue(set(item) <= identifiers)
+                    elif key == "mapping_ids":
+                        for field, mapping_id in item.items():
+                            self.assertIn(mapping_id, mapping_ids[field])
+                    else:
+                        verify(item)
+            elif isinstance(value, list):
+                for item in value:
+                    verify(item)
+
+        verify(report)
 
     def test_valid_unique_event_count(self):
         report = calculate_package(package([event("one"), event("two", "declined")]))
@@ -88,10 +148,16 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["accepted_unique_event_count"], 2)
         self.assertEqual(report["excluded_record_count"], 0)
         self.assertEqual(report["analysis_status"], "calculated")
-        mapping = report["source_references"]["accepted"][0]["mapping_confirmation_references"]
-        self.assertEqual(
-            mapping["event_type"]["confirmation_reference"], "event-type-map-1"
+        item = report["provenance_registry"][0]
+        mapping = item["mapping_ids"]
+        event_type_mapping = next(
+            mapping for mapping in report["mapping_definitions"]["event_type"]
+            if mapping["mapping_id"] == item["mapping_ids"]["event_type"]
         )
+        self.assertEqual(
+            event_type_mapping["confirmation_reference"], "event-type-map-1"
+        )
+        self.assertEqual(set(mapping), {"event_type", "status"})
 
     def test_counts_all_six_canonical_statuses(self):
         report = calculate_package(package([
@@ -122,7 +188,7 @@ class OperationalMetricsTests(unittest.TestCase):
             "declined_events / (approved_events + declined_events) * 100",
         )
         self.assertEqual(result["display_unit"], "%")
-        self.assertEqual(len(result["source_event_references"]), 5)
+        self.assertEqual(len(result["provenance_ids"]), 5)
 
     def test_pending_reversed_void_and_unknown_are_excluded_from_rate(self):
         report = calculate_package(package([
@@ -134,7 +200,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(result["numerator_count"], 1)
         self.assertEqual(result["denominator_count"], 2)
         self.assertEqual(result["excluded_statuses"], ["pending", "reversed", "void", "unknown"])
-        self.assertEqual(len(result["source_event_references"]), 2)
+        self.assertEqual(len(result["provenance_ids"]), 2)
 
     def test_zero_decline_denominator_is_not_calculated(self):
         result = ratio(calculate_package(package([
@@ -153,7 +219,11 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["missing_event_id_count"], 1)
         self.assertEqual(report["accepted_unique_event_count"], 1)
         self.assertEqual(report["excluded_record_count"], 1)
-        self.assertEqual(report["data_quality"]["missing_event_ids"][0]["source_reference"], "input.csv:row2")
+        missing = report["data_quality"]["missing_event_ids"][0]
+        self.assertEqual(
+            registry_entry(report, missing["provenance_id"])["source_reference"],
+            "input.csv:row2",
+        )
 
     def test_duplicate_event_id_is_reported_as_a_group(self):
         report = calculate_package(package([event("same"), event("same")]))
@@ -172,14 +242,19 @@ class OperationalMetricsTests(unittest.TestCase):
         group = report["data_quality"]["duplicate_event_ids"][0]
         self.assertEqual(group["event_id"], "same")
         self.assertEqual(group["affected_row_count"], 2)
-        self.assertEqual([x["input_row"] for x in group["source_references"]], [1, 3])
+        self.assertEqual(
+            [registry_entry(report, x)["input_row"] for x in group["provenance_ids"]],
+            [1, 3],
+        )
+        self.assert_provenance_references_resolve(report)
 
     def test_duplicate_ids_preserve_different_source_references(self):
         report = calculate_package(package([
             event("duplicate", source_reference="upload-a.csv:row2"),
             event("duplicate", source_reference="upload-b.csv:row8"),
         ]))
-        refs = report["data_quality"]["duplicate_event_ids"][0]["source_references"]
+        group = report["data_quality"]["duplicate_event_ids"][0]
+        refs = [registry_entry(report, item) for item in group["provenance_ids"]]
         self.assertEqual(
             [ref["source_reference"] for ref in refs],
             ["upload-a.csv:row2", "upload-b.csv:row8"],
@@ -194,7 +269,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["missing_event_id_count"], 1)
         self.assertEqual(report["unconfirmed_mapping_record_count"], 1)
         self.assertEqual(report["excluded_record_count"], 1)
-        unresolved = report["data_quality"]["unconfirmed_mappings"][0]
+        unresolved = diagnostic_entries(report, "unconfirmed_mappings")[0]
         self.assertEqual(unresolved["event_id"], None)
         self.assertEqual(unresolved["input_row"], 1)
         self.assertEqual(unresolved["source_reference"], "input.csv:row2")
@@ -225,7 +300,7 @@ class OperationalMetricsTests(unittest.TestCase):
         report = calculate_package(package([first, second]))
 
         group = report["data_quality"]["duplicate_event_ids"][0]
-        refs = group["source_references"]
+        refs = [registry_entry(report, item) for item in group["provenance_ids"]]
         self.assertEqual([ref["input_row"] for ref in refs], [1, 2])
         self.assertEqual([ref["event_id"] for ref in refs], ["duplicate", "duplicate"])
         self.assertEqual(
@@ -233,14 +308,14 @@ class OperationalMetricsTests(unittest.TestCase):
             ["upload-a.csv:row2", None],
         )
         self.assertEqual(
-            [ref["issues"][0]["code"] for ref in refs],
+            [ref["validation_issues"][0]["code"] for ref in refs],
             ["invalid_timestamp", "missing_or_invalid_source_reference"],
         )
         self.assertEqual(
             {
                 issue["code"]
-                for invalid in report["data_quality"]["invalid_records"]
-                for issue in invalid["issues"]
+                for invalid in diagnostic_entries(report, "invalid_records")
+                for issue in invalid["validation_issues"]
             },
             {"invalid_timestamp", "missing_or_invalid_source_reference"},
         )
@@ -259,12 +334,12 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["unconfirmed_mapping_record_count"], 1)
         self.assertEqual(report["other_invalid_record_count"], 1)
         self.assertEqual(report["excluded_record_count"], 1)
-        unresolved = report["data_quality"]["unconfirmed_mappings"][0]
+        unresolved = diagnostic_entries(report, "unconfirmed_mappings")[0]
         self.assertEqual(
             unresolved["unconfirmed_mappings"][0]["code"],
             "event_type_mapping_unconfirmed",
         )
-        self.assertEqual(unresolved["issues"][0]["code"], "invalid_timestamp")
+        self.assertEqual(unresolved["validation_issues"][0]["code"], "invalid_timestamp")
 
     def test_overlapping_diagnostics_do_not_double_count_excluded_rows(self):
         missing = event(None, "approved")
@@ -290,22 +365,69 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(
             ratio(report)["calculation_status"], "needs_user_confirmation"
         )
+        self.assert_provenance_references_resolve(report)
 
     def test_invalid_timestamp_is_excluded(self):
         report = calculate_package(package([event("bad", event_timestamp="yesterday")]))
         self.assertEqual(report["other_invalid_record_count"], 1)
-        self.assertEqual(report["data_quality"]["invalid_records"][0]["issues"][0]["code"], "invalid_timestamp")
+        self.assertEqual(invalid_record(report)["issues"][0]["code"], "invalid_timestamp")
+
+    def test_invalid_timestamp_keeps_partial_decline_rate_value(self):
+        report = calculate_package(package([
+            event("approved", "approved"),
+            event("declined", "declined"),
+            event("bad-time", "approved", event_timestamp="yesterday"),
+        ]))
+        self.assertEqual(report["analysis_status"], "invalid_input")
+        self.assertEqual(ratio(report)["calculation_status"], "partial")
+        self.assertEqual(ratio(report)["value"], "50")
+        self.assertEqual(ratio(report)["numerator_count"], 1)
+        self.assertEqual(ratio(report)["denominator_count"], 2)
+        self.assertEqual(ratio(report)["reason"]["code"], "excluded_input_records")
+        self.assertEqual(ratio(report)["excluded_provenance_ids"], ["r3"])
+        self.assertEqual(report["duration_summary"]["calculation_status"], "calculated")
+        self.assertEqual(
+            report["provenance_registry"][2]["metric_eligibility"],
+            {"decline_rate": False, "duration_summary": True},
+        )
+        self.assert_provenance_references_resolve(report)
+
+    def test_invalid_duration_does_not_make_decline_rate_partial(self):
+        report = calculate_package(package([
+            event("approved", "approved"),
+            event("declined", "declined"),
+            event("bad-duration", "pending", duration_seconds="-1"),
+        ]))
+        self.assertEqual(report["analysis_status"], "invalid_input")
+        self.assertEqual(ratio(report)["calculation_status"], "calculated")
+        self.assertEqual(ratio(report)["value"], "50")
+        self.assertEqual(report["duration_summary"]["calculation_status"], "partial")
+        self.assertEqual(
+            report["duration_summary"]["reason"]["code"], "excluded_input_records"
+        )
+        self.assertEqual(
+            report["duration_summary"]["excluded_provenance_ids"], ["r3"]
+        )
+
+    def test_invalid_status_does_not_make_duration_partial(self):
+        report = calculate_package(package([
+            event("one", "approved"),
+            event("bad-status", "settled", source_status="unmapped"),
+        ]))
+        self.assertEqual(report["analysis_status"], "invalid_input")
+        self.assertEqual(report["duration_summary"]["calculation_status"], "calculated")
+        self.assertEqual(report["duration_summary"]["valid_duration_record_count"], 2)
 
     def test_timestamp_without_timezone_is_invalid(self):
         report = calculate_package(package([event("naive", event_timestamp="2026-03-01T10:00:00")]))
-        self.assertEqual(report["data_quality"]["invalid_records"][0]["issues"][0]["code"], "invalid_timestamp")
+        self.assertEqual(invalid_record(report)["issues"][0]["code"], "invalid_timestamp")
 
     def test_unknown_zero_offset_timestamp_is_not_treated_as_utc(self):
         report = calculate_package(package([
             event("unknown-offset", event_timestamp="2026-03-01T10:00:00-00:00")
         ]))
         self.assertEqual(
-            report["data_quality"]["invalid_records"][0]["issues"][0]["code"],
+            invalid_record(report)["issues"][0]["code"],
             "invalid_timestamp",
         )
 
@@ -314,7 +436,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["other_invalid_record_count"], 1)
         self.assertIn(
             "invalid_status",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
 
     def test_missing_entity_id_is_invalid(self):
@@ -333,7 +455,7 @@ class OperationalMetricsTests(unittest.TestCase):
 
     def test_missing_source_reference_is_invalid_and_reported(self):
         report = calculate_package(package([event("bad", source_reference=None)]))
-        invalid = report["data_quality"]["invalid_records"][0]
+        invalid = invalid_record(report)
         self.assertEqual(invalid["issues"][0]["code"], "missing_or_invalid_source_reference")
         self.assertIsNone(invalid["source_reference"])
 
@@ -341,28 +463,33 @@ class OperationalMetricsTests(unittest.TestCase):
         report = calculate_package(package([event("bad", quantity="NaN")]))
         self.assertIn(
             "invalid_quantity",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
 
     def test_quantity_requires_unit(self):
         report = calculate_package(package([event("bad", quantity_unit=None)]))
         self.assertIn(
             "missing_quantity_unit",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
 
     def test_invalid_amount_is_rejected(self):
         report = calculate_package(package([event("bad", amount="Infinity")]))
         self.assertIn(
             "invalid_amount",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
+        self.assertEqual(
+            invalid_record(report)["metric_eligibility"],
+            {"decline_rate": True, "duration_summary": True},
+        )
+        self.assertEqual(ratio(report)["calculation_status"], "calculated")
 
     def test_amount_requires_currency(self):
         report = calculate_package(package([event("bad", currency=None)]))
         self.assertIn(
             "missing_currency",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
 
     def test_amount_and_quantity_are_not_aggregated(self):
@@ -380,12 +507,14 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(summary["valid_duration_record_count"], 1)
         self.assertEqual(summary["missing_duration_record_count"], 1)
         self.assertEqual(summary["minimum_seconds"], "3.5")
+        self.assertEqual(summary["missing_duration_provenance_ids"], ["r2"])
+        self.assert_provenance_references_resolve(report)
 
     def test_negative_duration_is_invalid(self):
         report = calculate_package(package([event("bad", duration_seconds="-0.1")]))
         self.assertIn(
             "negative_duration",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
 
     def test_duration_semantics_unconfirmed_makes_summary_unavailable(self):
@@ -463,7 +592,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["analysis_status"], "invalid_input")
         self.assertIn(
             "mapping_canonical_value_mismatch",
-            [issue["code"] for issue in report["data_quality"]["invalid_records"][0]["issues"]],
+            [issue["code"] for issue in invalid_record(report)["issues"]],
         )
 
     def test_duplicate_mapping_source_values_are_invalid(self):
@@ -478,7 +607,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["missing_event_id_count"], 0)
         self.assertEqual(report["other_invalid_record_count"], 1)
         self.assertEqual(
-            report["data_quality"]["invalid_records"][0]["issues"][0]["code"],
+            invalid_record(report)["issues"][0]["code"],
             "record_not_object",
         )
 
@@ -487,7 +616,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["other_invalid_record_count"], 1)
         self.assertEqual(report["accepted_unique_event_count"], 0)
         self.assertEqual(
-            report["data_quality"]["invalid_records"][0]["issues"][0]["code"],
+            invalid_record(report)["issues"][0]["code"],
             "invalid_event_id",
         )
 
@@ -502,7 +631,7 @@ class OperationalMetricsTests(unittest.TestCase):
         data["status_mappings"][0]["mapping_status"] = "invalid"
         report = calculate_package(data)
         self.assertEqual(
-            report["source_references"]["excluded"][0]["source_reference"],
+            excluded_record(report)["source_reference"],
             "input.csv:row4",
         )
         self.assertEqual(report["input_row_count"], 1)
@@ -514,7 +643,7 @@ class OperationalMetricsTests(unittest.TestCase):
         self.assertEqual(report["analysis_status"], "invalid_input")
         self.assertEqual(report["input_row_count"], 1)
         self.assertEqual(
-            report["source_references"]["excluded"][0]["source_reference"],
+            excluded_record(report)["source_reference"],
             "input.csv:row4",
         )
 
@@ -536,6 +665,11 @@ class OperationalMetricsTests(unittest.TestCase):
         first = calculate_package(data)
         second = calculate_package(data)
         self.assertEqual(first, second)
+        self.assertEqual(_serialize(first).encode(), _serialize(second).encode())
+        self.assertEqual(
+            [item["provenance_id"] for item in first["provenance_registry"]],
+            ["r1", "r2", "r3"],
+        )
 
         def contains_float(value):
             if isinstance(value, float):
@@ -547,6 +681,103 @@ class OperationalMetricsTests(unittest.TestCase):
             return False
 
         self.assertFalse(contains_float(first))
+
+    def test_ten_thousand_events_fit_output_limit_with_single_provenance_entry(self):
+        data = {
+            "schema_version": "operational-events.v1",
+            "entity_id": "e",
+            "event_type_mappings": [{
+                "source_value": "c",
+                "canonical_value": "p",
+                "mapping_status": "user_confirmed",
+                "confirmation_reference": "m",
+            }],
+            "status_mappings": [{
+                "source_value": "a",
+                "canonical_value": "approved",
+                "mapping_status": "user_confirmed",
+                "confirmation_reference": "s",
+            }],
+            "events": [{
+                "entity_id": "e",
+                "event_id": f"x{index}",
+                "event_timestamp": "2026-03-01T10:00Z",
+                "source_event_type": "c",
+                "event_type": "p",
+                "source_status": "a",
+                "status": "approved",
+                "source_reference": "x",
+            } for index in range(10_000)],
+        }
+        input_path = self.root / "ten-thousand-events.json"
+        input_path.write_text(
+            json.dumps(data, ensure_ascii=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        self.assertLessEqual(input_path.stat().st_size, MAX_FILE_BYTES)
+
+        outputs = []
+        statuses = []
+        for _ in range(2):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                statuses.append(main([str(input_path)]))
+            outputs.append(output.getvalue())
+
+        self.assertEqual(statuses, [0, 0])
+        self.assertEqual(outputs[0], outputs[1])
+        output_bytes = len(outputs[0].encode("utf-8"))
+        self.assertLess(output_bytes, MAX_OUTPUT_BYTES)
+
+        def reject_float(value):
+            self.fail(f"Output contains a JSON floating-point value: {value}")
+
+        report = json.loads(outputs[0], parse_float=reject_float)
+        self.assertEqual(report["schema_version"], OUTPUT_SCHEMA)
+        self.assertEqual(report["analysis_status"], "calculated_with_warnings")
+        self.assertEqual(report["decline_rate"]["calculation_status"], "calculated")
+        self.assertEqual(len(report["provenance_registry"]), 10_000)
+        self.assertEqual(
+            [item["input_row"] for item in report["provenance_registry"]],
+            list(range(1, 10_001)),
+        )
+        self.assertEqual(
+            len({item["provenance_id"] for item in report["provenance_registry"]}),
+            10_000,
+        )
+        self.assertEqual(
+            report["status_counts"]["approved"]["count"], 10_000
+        )
+        self.assertEqual(report["status_counts_scope"], "decline_rate_eligible")
+        self.assertNotIn("mapping_confirmation_references", outputs[0])
+        self.assertTrue(all(
+            set(item["mapping_ids"]) <= {"event_type", "status"}
+            for item in report["provenance_registry"]
+        ))
+        self.assertEqual(len(report["mapping_definitions"]["event_type"]), 1)
+        self.assertEqual(len(report["mapping_definitions"]["status"]), 1)
+        self.assert_provenance_references_resolve(report)
+
+    def test_output_limit_returns_explicit_error_envelope_and_exit_code(self):
+        input_path = self.root / "output-too-large.json"
+        input_path.write_text(
+            json.dumps(package([event("one")]), separators=(",", ":")),
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with mock.patch("calculate_operational_metrics.MAX_OUTPUT_BYTES", 512):
+            with contextlib.redirect_stdout(output):
+                exit_code = main([str(input_path)])
+        report = json.loads(output.getvalue())
+        self.assertEqual(exit_code, 4)
+        self.assertEqual(report["analysis_status"], "output_too_large")
+        self.assertEqual(report["error"]["code"], "output_too_large")
+        self.assertEqual(
+            set(report), {"schema_version", "analysis_status", "error"}
+        )
+        self.assertLessEqual(len(output.getvalue().encode("utf-8")), 512)
+        self.assertNotIn("provenance_registry", report)
+        self.assertNotIn("decline_rate", report)
 
     def test_malformed_json_duplicate_keys_and_nonfinite_values_are_rejected(self):
         cases = (

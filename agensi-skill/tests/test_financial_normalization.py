@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from decimal import Decimal, Inexact, Rounded, localcontext
 from pathlib import Path
 from unittest import mock
 
@@ -12,6 +13,7 @@ EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from normalize_financial_facts import (  # noqa: E402
+    DECIMAL_CONTEXT,
     MAX_FILE_BYTES,
     main,
     prepare_file,
@@ -165,9 +167,11 @@ class FinancialNormalizationTests(unittest.TestCase):
         self.assertIn("invalid_decimal", issue_codes(item))
 
     def test_maximum_input_length_and_derived_output_length_boundaries(self):
-        source = fact(amount="1" * 128)
-        source["scale_multiplier"] = "1" * 128
-        self.assertEqual(result(prepared(source))["preparation_status"], "prepared")
+        source = fact(amount="1" + "0" * 127)
+        source["scale_multiplier"] = "1" + "0" * 127
+        maximum_input = result(prepared(source))
+        self.assertEqual(maximum_input["preparation_status"], "prepared")
+        self.assertEqual(len(maximum_input["normalized_amount"]), 255)
         allowed = result(prepared(fact(amount="1E+255")))
         blocked = result(prepared(fact(amount="1E+256")))
         self.assertEqual(len(allowed["normalized_amount"]), 256)
@@ -181,24 +185,65 @@ class FinancialNormalizationTests(unittest.TestCase):
         self.assertEqual(item["preparation_status"], "invalid_input")
         self.assertIn("invalid_decimal", issue_codes(item))
 
-    def test_decimal_precision_uses_34_significant_digits(self):
-        amount = "1.2345678901234567890123456789012345"
+    def test_35_significant_digit_amount_is_rejected_without_rounding(self):
+        amount = "12345678901234567890123456789012345"
         item = result(prepared(fact(amount=amount)))
+        self.assertEqual(item["preparation_status"], "invalid_input")
+        self.assertEqual(item["reported_amount"], amount)
+        self.assertIsNone(item["normalized_amount"])
+        self.assertIsNone(item["calculation_amount"])
+        self.assertIsNone(item["sign_normalization"])
+        self.assertIn("decimal_precision_exceeded", issue_codes(item))
+        self.assertIn(
+            {
+                "code": "decimal_precision_exceeded",
+                "severity": "error",
+                "field": "normalized_amount",
+            },
+            item["issues"],
+        )
+
+    def test_multiplication_that_discards_nonzero_digits_is_rejected(self):
+        source = fact(amount="9" * 34)
+        source["scale_multiplier"] = "2"
+        item = result(prepared(source))
+        self.assertEqual(item["preparation_status"], "invalid_input")
+        self.assertIn("decimal_precision_exceeded", issue_codes(item))
+        self.assertIsNone(item["normalized_amount"])
+        self.assertIsNone(item["calculation_amount"])
+
+    def test_exact_multiplication_within_34_significant_digits_is_prepared(self):
+        amount = "1234567890123456789012345678901234"
+        item = result(prepared(fact(amount=amount)))
+        self.assertEqual(item["preparation_status"], "prepared")
+        self.assertEqual(item["normalized_amount"], amount)
+        self.assertEqual(item["calculation_amount"], amount)
+
+    def test_exact_trailing_zero_rounding_is_not_rejected_as_inexact(self):
+        amount = "1.234567890123456789012345678901234000"
+        with localcontext(DECIMAL_CONTEXT) as context:
+            context.clear_flags()
+            context.multiply(Decimal(amount), Decimal("1"))
+            self.assertTrue(context.flags[Rounded])
+            self.assertFalse(context.flags[Inexact])
+        item = result(prepared(fact(amount=amount)))
+        self.assertEqual(item["preparation_status"], "prepared")
         self.assertEqual(
             item["normalized_amount"], "1.234567890123456789012345678901234"
         )
+        self.assertEqual(item["calculation_amount"], item["normalized_amount"])
 
-    def test_half_even_tie_rounds_to_even(self):
+    def test_half_even_tie_with_nonzero_discarded_digit_is_rejected(self):
         amount = "1.0000000000000000000000000000000005"
         item = result(prepared(fact(amount=amount)))
-        self.assertEqual(item["normalized_amount"], "1")
+        self.assertEqual(item["preparation_status"], "invalid_input")
+        self.assertIn("decimal_precision_exceeded", issue_codes(item))
 
-    def test_half_even_tie_rounds_odd_retained_digit_up(self):
+    def test_half_even_tie_with_odd_retained_digit_is_rejected(self):
         amount = "1.2345678901234567890123456789012355"
         item = result(prepared(fact(amount=amount)))
-        self.assertEqual(
-            item["normalized_amount"], "1.234567890123456789012345678901236"
-        )
+        self.assertEqual(item["preparation_status"], "invalid_input")
+        self.assertIn("decimal_precision_exceeded", issue_codes(item))
 
     def test_large_and_small_scientific_notation_become_plain_decimal(self):
         large = result(prepared(fact(amount="1E+100")))
@@ -350,6 +395,102 @@ class FinancialNormalizationTests(unittest.TestCase):
         self.assertEqual(item["currency_code"], "EUR")
         self.assertEqual(len(report["facts"]), 1)
 
+    def test_numeric_tokens_in_mapping_or_sign_confirmation_are_invalid(self):
+        precise = "0.123456789012345678901234567890123456789"
+        sign_fact = fact(amount="-100")
+        sign_fact["sign_confirmation"] = sign_confirmation()
+        cases = (
+            (
+                "mapping extra numeric",
+                fact(),
+                '"policy_version":"mapping-policy.v1"',
+                '"policy_version":"mapping-policy.v1","extra_numeric":1.25',
+                "mapping_confirmation.extra_numeric",
+            ),
+            (
+                "mapping nested numeric",
+                fact(),
+                '"policy_version":"mapping-policy.v1"',
+                '"policy_version":"mapping-policy.v1","extra":{"nested":['
+                + precise + ']}',
+                "mapping_confirmation.extra.nested[0]",
+            ),
+            (
+                "sign extra numeric",
+                sign_fact,
+                '"policy_version":"sign-policy.v1"',
+                '"policy_version":"sign-policy.v1","extra_numeric":1.25',
+                "sign_confirmation.extra_numeric",
+            ),
+            (
+                "sign nested numeric",
+                sign_fact,
+                '"policy_version":"sign-policy.v1"',
+                '"policy_version":"sign-policy.v1","extra":{"nested":['
+                + precise + ']}',
+                "sign_confirmation.extra.nested[0]",
+            ),
+            (
+                "mapping required numeric",
+                fact(),
+                '"reference":"map-1"',
+                '"reference":123',
+                "mapping_confirmation.reference",
+            ),
+            (
+                "sign required numeric",
+                sign_fact,
+                '"reference":"sign-1"',
+                '"reference":123',
+                "sign_confirmation.reference",
+            ),
+        )
+        path = self.root / "numeric-confirmation.json"
+        for name, source, needle, replacement, field in cases:
+            with self.subTest(case=name):
+                raw = json.dumps(package(source), separators=(",", ":"))
+                self.assertIn(needle, raw)
+                raw = raw.replace(needle, replacement, 1)
+                path.write_text(raw, encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    exit_code = main([str(path)])
+                report = json.loads(output.getvalue())
+                item = report["facts"][0]
+                self.assertEqual(exit_code, 4)
+                self.assertEqual(report["preparation_status"], "invalid_input")
+                self.assertEqual(item["preparation_status"], "invalid_input")
+                self.assertIn({
+                    "code": "invalid_confirmation",
+                    "severity": "error",
+                    "field": field,
+                }, item["issues"])
+                self.assertIsNone(item["normalized_amount"])
+                self.assertIsNone(item["calculation_amount"])
+                self.assertIsNone(item["sign_normalization"])
+                self.assertNotIn("0.12345678901234568", output.getvalue())
+
+    def test_string_extra_confirmation_properties_remain_valid(self):
+        source = fact()
+        source["mapping_confirmation"]["review_note"] = "Reviewed."
+        sign_source = fact(amount="-100")
+        sign_source["sign_confirmation"] = sign_confirmation()
+        sign_source["sign_confirmation"]["review_note"] = "Reviewed."
+        for source_fact, confirmation_field in (
+            (source, "mapping_confirmation"),
+            (sign_source, "sign_confirmation"),
+        ):
+            with self.subTest(field=confirmation_field):
+                item = result(prepared(source_fact))
+                self.assertEqual(item["preparation_status"], "prepared")
+                expected_calculation = (
+                    "-100" if confirmation_field == "sign_confirmation" else "100"
+                )
+                self.assertEqual(item["calculation_amount"], expected_calculation)
+                self.assertEqual(
+                    item[confirmation_field]["review_note"], "Reviewed."
+                )
+
     def test_duplicate_fact_ids_are_blocked(self):
         report = prepared(fact(), fact())
         self.assertEqual(report["preparation_status"], "invalid_input")
@@ -411,13 +552,89 @@ class FinancialNormalizationTests(unittest.TestCase):
         self.assertEqual(report["facts"], [])
 
     def test_nan_and_infinity_json_constants_are_rejected(self):
-        for number in ("NaN", "Infinity", "-Infinity", "1e9999"):
+        for number in ("NaN", "Infinity", "-Infinity"):
             path = self.root / "number.json"
             path.write_text(
-                '{"schema_version":"financial-facts.v1","facts":[],"x":' + number + '}',
+                '{"schema_version":"financial-facts.v1","facts":[{"reported_amount":'
+                + number + '}]}',
                 encoding="utf-8",
             )
-            self.assertEqual(prepare_file(path)["preparation_status"], "invalid_input")
+            report = prepare_file(path)
+            self.assertEqual(report["preparation_status"], "invalid_input")
+            self.assertEqual(report["package_issues"][0]["code"], "nonstandard_json_constant")
+
+    def test_json_numeric_amounts_and_scales_are_field_level_invalid_decimal(self):
+        source = package(fact())
+        raw = json.dumps(source, separators=(",", ":"))
+        for field, literal in (
+            ("reported_amount", "100"),
+            ("reported_amount", "100.25"),
+            ("reported_amount", "1e2"),
+            ("reported_amount", "1e9999"),
+            ("reported_amount", "1e-9999"),
+            ("reported_amount", '{"extreme":1e9999}'),
+            ("scale_multiplier", "1"),
+        ):
+            with self.subTest(field=field, literal=literal):
+                current = raw
+                quoted_value = json.dumps(source["facts"][0][field], separators=(",", ":"))
+                current = current.replace(
+                    f'"{field}":{quoted_value}', f'"{field}":{literal}', 1
+                )
+                path = self.root / "numeric-field.json"
+                path.write_text(current, encoding="utf-8")
+                report = prepare_file(path)
+                self.assertEqual(report["preparation_status"], "invalid_input")
+                self.assertEqual(report["facts"][0]["preparation_status"], "invalid_input")
+                self.assertIn("invalid_decimal", issue_codes(report["facts"][0]))
+                self.assertIsNone(report["facts"][0][field])
+                json.dumps(report, allow_nan=False)
+
+    def test_unknown_root_json_numbers_are_ignored_with_warning(self):
+        precise_number = "0.123456789012345678901234567890123456789"
+        path = self.root / "root-unknown-number.json"
+        path.write_text(
+            '{"schema_version":"financial-facts.v1","extra_numeric":'
+            + precise_number + ',"facts":['
+            + json.dumps(fact(), separators=(",", ":")) + ']}',
+            encoding="utf-8",
+        )
+        report = prepare_file(path)
+        self.assertEqual(report["preparation_status"], "prepared_with_warnings")
+        self.assertEqual(report["package_issues"][0]["code"], "unknown_root_field")
+        self.assertNotIn(precise_number, json.dumps(report))
+        self.assertNotIn("extra_numeric", report["facts"][0])
+
+    def test_unknown_fact_json_numbers_are_rejected_without_rounding(self):
+        cases = (
+            ("1.25", "extra_numeric"),
+            ("0.123456789012345678901234567890123456789", "extra_numeric"),
+            ("1e9999", "extra_numeric"),
+            ('{"nested":[1.25]}', "extra_numeric.nested[0]"),
+        )
+        path = self.root / "fact-unknown-number.json"
+        for token, field in cases:
+            with self.subTest(token=token):
+                raw = json.dumps(package(fact()), separators=(",", ":")).replace(
+                    '"source_provenance":"Q1 2026 statement."',
+                    '"source_provenance":"Q1 2026 statement.","extra_numeric":'
+                    + token,
+                    1,
+                )
+                path.write_text(raw, encoding="utf-8")
+                report = prepare_file(path)
+                self.assertEqual(report["preparation_status"], "invalid_input")
+                self.assertEqual(report["facts"], [])
+                self.assertEqual(
+                    report["package_issues"],
+                    [{
+                        "code": "unsupported_fact_json_number",
+                        "severity": "error",
+                        "field": f"facts[0].{field}",
+                    }],
+                )
+                self.assertNotIn(token, json.dumps(report))
+                json.dumps(report, allow_nan=False)
 
     def test_oversized_input_is_rejected(self):
         path = self.root / "large.json"
@@ -435,6 +652,35 @@ class FinancialNormalizationTests(unittest.TestCase):
         overflow = result(prepared(amount))
         self.assertEqual(overflow["preparation_status"], "invalid_input")
         self.assertIn("decimal_arithmetic_error", issue_codes(overflow))
+        underflow_amount = fact(amount="1E-128")
+        underflow_amount["scale_multiplier"] = "1E-999999"
+        underflow = result(prepared(underflow_amount))
+        self.assertEqual(underflow["preparation_status"], "invalid_input")
+        self.assertIn("decimal_arithmetic_error", issue_codes(underflow))
+        self.assertNotIn("decimal_precision_exceeded", issue_codes(underflow))
+
+    def test_precision_failure_overrides_confirmation_and_clears_all_derived_values(self):
+        source = fact(amount="-" + "12345678901234567890123456789012345")
+        item = result(prepared(source))
+        self.assertEqual(item["preparation_status"], "invalid_input")
+        self.assertIn("sign_confirmation_required", issue_codes(item))
+        self.assertIn("decimal_precision_exceeded", issue_codes(item))
+        self.assertIsNone(item["normalized_amount"])
+        self.assertIsNone(item["calculation_amount"])
+        self.assertIsNone(item["sign_normalization"])
+
+    def test_precision_failure_sets_package_invalid_and_cli_exit_code_four(self):
+        source = package(fact(amount="12345678901234567890123456789012345"))
+        path = self.root / "precision-loss.json"
+        path.write_text(json.dumps(source), encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            exit_code = main([str(path)])
+        report = json.loads(output.getvalue())
+        self.assertEqual(exit_code, 4)
+        self.assertEqual(report["preparation_status"], "invalid_input")
+        self.assertEqual(result(report)["preparation_status"], "invalid_input")
+        self.assertIn("decimal_precision_exceeded", issue_codes(result(report)))
 
     def test_cli_valid_example_returns_zero_and_emits_prepared_schema(self):
         output = io.StringIO()

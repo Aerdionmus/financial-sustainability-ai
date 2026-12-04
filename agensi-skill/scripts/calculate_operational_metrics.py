@@ -17,7 +17,7 @@ from decimal import (
 from pathlib import Path
 
 INPUT_SCHEMA = "operational-events.v1"
-OUTPUT_SCHEMA = "operational-metrics.v1"
+OUTPUT_SCHEMA = "operational-metrics.v2"
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 MAX_EVENTS = 100_000
@@ -54,6 +54,13 @@ DURATION_FIELDS = {
     "confirmation_reference",
 }
 MAPPING_STATUSES = {"user_confirmed", "unconfirmed"}
+RATE_RELEVANT_FIELDS = {
+    "", "entity_id", "event_id", "event_timestamp", "source_event_type",
+    "event_type", "source_status", "status", "source_reference",
+}
+DURATION_RELEVANT_FIELDS = {
+    "", "entity_id", "event_id", "duration_seconds", "source_reference",
+}
 
 
 def _text(value, limit=MAX_TEXT):
@@ -166,7 +173,34 @@ def _duration_semantics(value):
     return state, None
 
 
-def _reference(record, row, mapping_refs=None, reason=None):
+def _mapping_definitions(table, mapping_type):
+    definitions = []
+    identifiers = {}
+    for index, source in enumerate(sorted(table), 1):
+        mapping = table[source]
+        mapping_id = f"{mapping_type}-{index}"
+        identifiers[source] = mapping_id
+        definitions.append({
+            "mapping_id": mapping_id,
+            "source_value": source,
+            "canonical_value": mapping["canonical_value"],
+            "mapping_status": mapping["mapping_status"],
+            "confirmation_reference": mapping["confirmation_reference"],
+        })
+    return definitions, identifiers
+
+
+def _provenance_entry(
+    record,
+    row,
+    mapping_ids=None,
+    *,
+    record_status="excluded",
+    reason=None,
+    errors=None,
+    unresolved=None,
+    metric_eligibility=None,
+):
     event_id = record.get("event_id")
     event_id = event_id if _text(event_id, 256) else None
     source = record.get("source_reference")
@@ -177,19 +211,24 @@ def _reference(record, row, mapping_refs=None, reason=None):
     event_type = event_type if _text(event_type) else None
     status = record.get("status")
     status = status if status in STATUSES else None
-    result = {
+    return {
+        "provenance_id": f"r{row}",
         "input_row": row,
         "event_id": event_id,
         "source_reference": source,
         "event_timestamp": timestamp,
         "event_type": event_type,
         "status": status,
+        "mapping_ids": dict(sorted((mapping_ids or {}).items())),
+        "record_status": record_status,
+        "metric_eligibility": metric_eligibility or {
+            "decline_rate": False,
+            "duration_summary": False,
+        },
+        "exclusion_reason": reason,
+        "validation_issues": errors or [],
+        "unconfirmed_mappings": unresolved or [],
     }
-    if mapping_refs is not None:
-        result["mapping_confirmation_references"] = mapping_refs
-    if reason is not None:
-        result["exclusion_reason"] = reason
-    return result
 
 
 def _empty_decline(status="not_calculated", code="no_events", message="No valid events are available."):
@@ -204,7 +243,8 @@ def _empty_decline(status="not_calculated", code="no_events", message="No valid 
         "excluded_statuses": list(EXCLUDED_STATUSES),
         "formula": "declined_events / (approved_events + declined_events) * 100",
         "display_unit": "%",
-        "source_event_references": [],
+        "provenance_ids": [],
+        "excluded_provenance_ids": [],
         "reason": {"code": code, "message": message},
     }
 
@@ -216,15 +256,29 @@ def _empty_report(
     code="invalid_input",
     message="Input package is invalid.",
     events=None,
+    mapping_definitions=None,
+    mapping_ids=None,
 ):
-    excluded = [
-        _reference(
-            record if isinstance(record, dict) else {},
+    mapping_ids = mapping_ids or {"event_type": {}, "status": {}}
+    records = []
+    for index, supplied_record in enumerate(events or (), 1):
+        record = supplied_record if isinstance(supplied_record, dict) else {}
+        resolved_ids = {}
+        for field, source_field in (
+            ("event_type", "source_event_type"),
+            ("status", "source_status"),
+        ):
+            source = record.get(source_field)
+            if _text(source) and source in mapping_ids[field]:
+                resolved_ids[field] = mapping_ids[field][source]
+        records.append(_provenance_entry(
+            record,
             index,
+            resolved_ids,
+            record_status="excluded",
             reason=code,
-        )
-        for index, record in enumerate(events or (), 1)
-    ]
+            errors=[{"code": code, "field": ""}],
+        ))
     return {
         "schema_version": OUTPUT_SCHEMA,
         "analysis_status": status,
@@ -237,8 +291,9 @@ def _empty_report(
         "duplicate_event_id_affected_row_count": 0,
         "other_invalid_record_count": row_count,
         "unconfirmed_mapping_record_count": 0,
+        "status_counts_scope": "decline_rate_eligible",
         "status_counts": {
-            key: {"count": 0, "event_ids": [], "source_references": []}
+            key: {"count": 0, "provenance_ids": []}
             for key in STATUSES
         },
         "decline_rate": _empty_decline("invalid_input", code, message),
@@ -251,21 +306,21 @@ def _empty_report(
             "p95_seconds": None,
             "maximum_seconds": None,
             "percentile_method": "nearest_rank",
-            "source_event_references": [],
+            "provenance_ids": [],
+            "excluded_provenance_ids": [],
+            "missing_duration_provenance_ids": [],
             "semantics_confirmation": None,
             "reason": {"code": code, "message": message},
         },
         "data_quality": {
             "missing_event_ids": [],
             "duplicate_event_ids": [],
-            "invalid_records": [
-                {**reference, "issues": [{"code": code, "field": ""}]}
-                for reference in excluded
-            ],
+            "invalid_records": [{"provenance_id": item["provenance_id"]} for item in records],
             "unconfirmed_mappings": [],
             "package_errors": [{"code": code, "message": message}],
         },
-        "source_references": {"accepted": [], "excluded": excluded},
+        "mapping_definitions": mapping_definitions or {"event_type": [], "status": []},
+        "provenance_registry": records,
         "limitations": [
             "Results describe only the supplied records and may not represent complete business coverage.",
             "Event counts are not monetary value, quantity, or business transaction volume.",
@@ -274,7 +329,14 @@ def _empty_report(
     }
 
 
-def _event_errors(record, entity_id, event_type_table, status_table):
+def _event_errors(
+    record,
+    entity_id,
+    event_type_table,
+    status_table,
+    event_type_ids,
+    status_ids,
+):
     errors = []
     unresolved = []
 
@@ -304,10 +366,10 @@ def _event_errors(record, entity_id, event_type_table, status_table):
     if not _text(record.get("source_reference")):
         invalid("missing_or_invalid_source_reference", "source_reference")
 
-    mapping_refs = {}
-    for source_field, canonical_field, table, name in (
-        ("source_event_type", "event_type", event_type_table, "event_type"),
-        ("source_status", "status", status_table, "status"),
+    mapping_ids = {}
+    for source_field, canonical_field, table, identifiers, name in (
+        ("source_event_type", "event_type", event_type_table, event_type_ids, "event_type"),
+        ("source_status", "status", status_table, status_ids, "status"),
     ):
         source = record.get(source_field)
         canonical = record.get(canonical_field)
@@ -328,12 +390,7 @@ def _event_errors(record, entity_id, event_type_table, status_table):
                 "code": f"{name}_mapping_unconfirmed",
             })
             continue
-        mapping_refs[name] = {
-            "source_value": source,
-            "canonical_value": mapping["canonical_value"],
-            "mapping_status": mapping["mapping_status"],
-            "confirmation_reference": mapping["confirmation_reference"],
-        }
+        mapping_ids[name] = identifiers[source]
         if mapping["canonical_value"] != canonical:
             invalid("mapping_canonical_value_mismatch", canonical_field)
         if mapping["mapping_status"] != "user_confirmed":
@@ -369,7 +426,7 @@ def _event_errors(record, entity_id, event_type_table, status_table):
             invalid("invalid_duration", "duration_seconds")
         elif parsed_duration.is_signed() and not parsed_duration.is_zero():
             invalid("negative_duration", "duration_seconds")
-    return errors, unresolved, mapping_refs
+    return errors, unresolved, mapping_ids
 
 
 def _record_is_missing_id(record):
@@ -382,19 +439,27 @@ def _valid_event_id(record):
     return _text(value, 256)
 
 
-def _duration_result(accepted, semantics_state, semantics, semantics_error=None, fatal=False):
+def _duration_result(
+    eligible,
+    semantics_state,
+    semantics,
+    semantics_error=None,
+    excluded_provenance_ids=None,
+):
     durations = []
     missing = 0
-    duration_refs = []
-    for item in accepted:
+    provenance_ids = []
+    missing_provenance_ids = []
+    for item in eligible:
         value = item["record"].get("duration_seconds")
         if value is None:
             missing += 1
+            missing_provenance_ids.append(item["provenance_id"])
         else:
             parsed = _decimal(value)
             if parsed is not None and (not parsed.is_signed() or parsed.is_zero()):
                 durations.append(parsed)
-                duration_refs.append(item["reference"])
+                provenance_ids.append(item["provenance_id"])
     result = {
         "calculation_status": "not_calculated",
         "valid_duration_record_count": len(durations),
@@ -404,7 +469,9 @@ def _duration_result(accepted, semantics_state, semantics, semantics_error=None,
         "p95_seconds": None,
         "maximum_seconds": None,
         "percentile_method": "nearest_rank",
-        "source_event_references": duration_refs,
+        "provenance_ids": provenance_ids,
+        "excluded_provenance_ids": excluded_provenance_ids or [],
+        "missing_duration_provenance_ids": missing_provenance_ids,
         "semantics_confirmation": (
             {
                 field: semantics.get(field)
@@ -417,12 +484,6 @@ def _duration_result(accepted, semantics_state, semantics, semantics_error=None,
             "message": "Duration start/end semantics and timezone treatment are not confirmed.",
         },
     }
-    if fatal:
-        result.update(
-            calculation_status="invalid_input",
-            reason={"code": "invalid_input", "message": "Input contains invalid records."},
-        )
-        return result
     if semantics_state == "invalid":
         result.update(
             calculation_status="invalid_input",
@@ -452,13 +513,20 @@ def _duration_result(accepted, semantics_state, semantics, semantics_error=None,
                     context.add(ordered[middle - 1], ordered[middle]), Decimal(2)
                 )
         rank = (95 * len(ordered) + 99) // 100
+        is_partial = bool(excluded_provenance_ids)
         result.update(
-            calculation_status="calculated",
+            calculation_status="partial" if is_partial else "calculated",
             minimum_seconds=_plain(ordered[0]),
             median_seconds=_plain(median),
             p95_seconds=_plain(ordered[rank - 1]),
             maximum_seconds=_plain(ordered[-1]),
-            reason=None,
+            reason=(
+                {
+                    "code": "excluded_input_records",
+                    "message": "Some records that could contribute to duration were excluded.",
+                }
+                if is_partial else None
+            ),
         )
     except (DecimalException, OverflowError, ValueError):
         result.update(
@@ -472,17 +540,23 @@ def _duration_result(accepted, semantics_state, semantics, semantics_error=None,
     return result
 
 
-def _decline_rate(accepted, unresolved_status, unresolved_any):
-    approved = [item for item in accepted if item["record"]["status"] == "approved"]
-    declined = [item for item in accepted if item["record"]["status"] == "declined"]
+def _decline_rate(
+    eligible,
+    unresolved_status,
+    unresolved_any,
+    excluded_provenance_ids=None,
+):
+    approved = [item for item in eligible if item["record"]["status"] == "approved"]
+    declined = [item for item in eligible if item["record"]["status"] == "declined"]
     denominator = len(approved) + len(declined)
     result = _empty_decline()
     result.update(
         numerator_count=len(declined),
         denominator_count=denominator,
-        source_event_references=[
-            item["reference"] for item in approved + declined
+        provenance_ids=[
+            item["provenance_id"] for item in approved + declined
         ],
+        excluded_provenance_ids=excluded_provenance_ids or [],
         reason=None,
     )
     if unresolved_status:
@@ -519,11 +593,18 @@ def _decline_rate(accepted, unresolved_status, unresolved_any):
                 Decimal(100),
             )
             display = format(context.quantize(value, Decimal("0.01")), "f")
+        is_partial = bool(excluded_provenance_ids)
         result.update(
-            calculation_status="calculated",
+            calculation_status="partial" if is_partial else "calculated",
             value=_plain(value),
             display_value=display,
-            reason=None,
+            reason=(
+                {
+                    "code": "excluded_input_records",
+                    "message": "Some records that could contribute to decline rate were excluded.",
+                }
+                if is_partial else None
+            ),
         )
     except (DecimalException, OverflowError, ValueError):
         result.update(
@@ -533,18 +614,56 @@ def _decline_rate(accepted, unresolved_status, unresolved_any):
     return result
 
 
+def _has_relevant_errors(item, relevant_fields):
+    return any(issue["field"] in relevant_fields for issue in item["errors"])
+
+
+def _could_affect_decline_rate(item, status_table):
+    record = item["record"]
+    source_status = record.get("source_status")
+    mapped = status_table.get(source_status) if _text(source_status) else None
+    mapped_status = mapped.get("canonical_value") if mapped else None
+    status = record.get("status")
+    if (
+        isinstance(status, str) and status in {"approved", "declined"}
+        or mapped_status in {"approved", "declined"}
+    ):
+        return True
+    if isinstance(status, str) and status in STATUSES and mapped_status in STATUSES:
+        return False
+    return True
+
+
 def _analyze(data):
     events = data["events"]
     entity_id = data["entity_id"]
-    event_type_table, error = _mapping_table(data["event_type_mappings"], "event_type")
-    if error:
+    event_type_table, event_type_error = _mapping_table(
+        data["event_type_mappings"], "event_type"
+    )
+    status_table, status_error = _mapping_table(data["status_mappings"], "status")
+    event_type_definitions, event_type_ids = (
+        _mapping_definitions(event_type_table, "event_type")
+        if event_type_table is not None else ([], {})
+    )
+    status_definitions, status_ids = (
+        _mapping_definitions(status_table, "status")
+        if status_table is not None else ([], {})
+    )
+    mapping_definitions = {
+        "event_type": event_type_definitions,
+        "status": status_definitions,
+    }
+    mapping_ids = {"event_type": event_type_ids, "status": status_ids}
+    if event_type_error or status_error:
+        error = event_type_error or status_error
         return _empty_report(
-            entity_id, len(events), code="invalid_mapping_table", message=error, events=events
-        )
-    status_table, error = _mapping_table(data["status_mappings"], "status")
-    if error:
-        return _empty_report(
-            entity_id, len(events), code="invalid_mapping_table", message=error, events=events
+            entity_id,
+            len(events),
+            code="invalid_mapping_table",
+            message=error,
+            events=events,
+            mapping_definitions=mapping_definitions,
+            mapping_ids=mapping_ids,
         )
     duration_semantics = data.get("duration_semantics")
     semantics_state, semantics_error = _duration_semantics(duration_semantics)
@@ -553,16 +672,20 @@ def _analyze(data):
 
     records = []
     id_rows = {}
-    missing_rows = []
     for row, record in enumerate(events, 1):
         record_is_object = isinstance(record, dict)
         if not record_is_object:
             record = {}
             errors = [{"code": "record_not_object", "field": ""}]
-            unresolved, mapping_refs = [], {}
+            unresolved, resolved_mapping_ids = [], {}
         else:
-            errors, unresolved, mapping_refs = _event_errors(
-                record, entity_id, event_type_table, status_table
+            errors, unresolved, resolved_mapping_ids = _event_errors(
+                record,
+                entity_id,
+                event_type_table,
+                status_table,
+                event_type_ids,
+                status_ids,
             )
         missing_id = _record_is_missing_id(record)
         if not record_is_object:
@@ -570,16 +693,15 @@ def _analyze(data):
         valid_id = _valid_event_id(record)
         if valid_id:
             id_rows.setdefault(record["event_id"], []).append(row)
-        reference = _reference(record, row, mapping_refs)
         records.append({
             "row": row,
+            "provenance_id": f"r{row}",
             "record": record,
             "errors": errors,
             "unresolved": unresolved,
-            "mapping_refs": mapping_refs,
+            "mapping_ids": resolved_mapping_ids,
             "missing_id": missing_id,
             "valid_id": valid_id,
-            "reference": reference,
         })
 
     duplicates = {event_id for event_id, rows in id_rows.items() if len(rows) > 1}
@@ -590,39 +712,30 @@ def _analyze(data):
             grouped[event_id].append(item)
 
     accepted = []
-    missing_refs = []
-    invalid_refs = []
-    unconfirmed_refs = []
-    excluded_refs = []
+    missing_items = []
+    invalid_items = []
+    unconfirmed_items = []
+    excluded_items = []
     primary_invalid_count = 0
     rate_blocked_by_unconfirmed_mapping = False
     for item in records:
         record = item["record"]
         event_id = record.get("event_id")
-        ref = item["reference"]
         reason = None
         is_duplicate = item["valid_id"] and event_id in duplicates
+        item["is_duplicate"] = is_duplicate
         if item["errors"]:
-            invalid_refs.append({
-                **_reference(
-                    record, item["row"], item["mapping_refs"], item["errors"][0]["code"]
-                ),
-                "issues": item["errors"],
-            })
+            invalid_items.append(item)
         if item["unresolved"]:
-            unconfirmed_refs.append({
-                **_reference(
-                    record, item["row"], item["mapping_refs"],
-                    item["unresolved"][0]["code"],
-                ),
-                "unconfirmed_mappings": item["unresolved"],
-                **({"issues": item["errors"]} if item["errors"] else {}),
-            })
-            if not item["errors"] and not item["missing_id"] and not is_duplicate:
+            unconfirmed_items.append(item)
+            if (
+                not _has_relevant_errors(item, RATE_RELEVANT_FIELDS)
+                and not item["missing_id"] and not is_duplicate
+            ):
                 rate_blocked_by_unconfirmed_mapping = True
         if item["missing_id"]:
             reason = "missing_event_id"
-            missing_refs.append(_reference(record, item["row"], item["mapping_refs"], reason))
+            missing_items.append(item)
         elif is_duplicate:
             reason = "duplicate_event_id"
         elif item["errors"]:
@@ -632,32 +745,68 @@ def _analyze(data):
             reason = item["unresolved"][0]["code"]
         else:
             accepted.append(item)
+        item["exclusion_reason"] = reason
+        item["record_status"] = "accepted" if reason is None else "excluded"
         if reason is not None:
-            excluded_refs.append(_reference(record, item["row"], item["mapping_refs"], reason))
+            excluded_items.append(item)
 
     duplicate_groups = []
     for event_id, items in grouped.items():
-        refs = []
-        for item in items:
-            reference = _reference(
-                item["record"], item["row"], item["mapping_refs"], "duplicate_event_id"
-            )
-            if item["errors"]:
-                reference["issues"] = item["errors"]
-            refs.append(reference)
         duplicate_groups.append({
             "event_id": event_id,
             "affected_row_count": len(items),
-            "source_references": refs,
+            "provenance_ids": [item["provenance_id"] for item in items],
         })
+
+    rate_eligible = [
+        item for item in records
+        if (
+            not item["missing_id"]
+            and not item["is_duplicate"]
+            and not _has_relevant_errors(item, RATE_RELEVANT_FIELDS)
+            and not item["unresolved"]
+        )
+    ]
+    rate_eligible_ids = {item["provenance_id"] for item in rate_eligible}
+    for item in records:
+        item["rate_eligible"] = item["provenance_id"] in rate_eligible_ids
+    duration_eligible = [
+        item for item in records
+        if (
+            not item["missing_id"]
+            and not item["is_duplicate"]
+            and not _has_relevant_errors(item, DURATION_RELEVANT_FIELDS)
+        )
+    ]
+    duration_eligible_ids = {item["provenance_id"] for item in duration_eligible}
+    for item in records:
+        item["duration_eligible"] = item["provenance_id"] in duration_eligible_ids
+    partial_rate_ids = [
+        item["provenance_id"]
+        for item in records
+        if (
+            not item["rate_eligible"]
+            and not item["unresolved"]
+            and _could_affect_decline_rate(item, status_table)
+        )
+    ]
+    partial_duration_ids = [
+        item["provenance_id"]
+        for item in records
+        if (
+            not item["duration_eligible"]
+            and item["record"].get("duration_seconds") is not None
+        )
+    ]
 
     status_counts = {}
     for status in STATUSES:
-        matching = [item for item in accepted if item["record"]["status"] == status]
+        matching = [
+            item for item in rate_eligible if item["record"]["status"] == status
+        ]
         status_counts[status] = {
             "count": len(matching),
-            "event_ids": [item["record"]["event_id"] for item in matching],
-            "source_references": [item["reference"] for item in matching],
+            "provenance_ids": [item["provenance_id"] for item in matching],
         }
 
     unresolved_status = any(
@@ -665,19 +814,40 @@ def _analyze(data):
         for item in records
     )
     unresolved_any = rate_blocked_by_unconfirmed_mapping
-    decline_rate = _decline_rate(accepted, unresolved_status, unresolved_any)
+    decline_rate = _decline_rate(
+        rate_eligible,
+        unresolved_status,
+        unresolved_any,
+        excluded_provenance_ids=partial_rate_ids,
+    )
     duration = _duration_result(
-        accepted,
+        duration_eligible,
         semantics_state,
         duration_semantics,
         semantics_error,
-        fatal=bool(invalid_refs),
+        excluded_provenance_ids=partial_duration_ids,
     )
-    missing_count = len(missing_refs)
+    provenance_registry = [
+        _provenance_entry(
+            item["record"],
+            item["row"],
+            item["mapping_ids"],
+            record_status=item["record_status"],
+            reason=item["exclusion_reason"],
+            errors=item["errors"],
+            unresolved=item["unresolved"],
+            metric_eligibility={
+                "decline_rate": item["rate_eligible"],
+                "duration_summary": item["duration_eligible"],
+            },
+        )
+        for item in records
+    ]
+    missing_count = len(missing_items)
     duplicate_rows = sum(len(items) for items in grouped.values())
     invalid_count = primary_invalid_count
-    unconfirmed_count = len(unconfirmed_refs)
-    excluded_count = len(excluded_refs)
+    unconfirmed_count = len(unconfirmed_items)
+    excluded_count = len(excluded_items)
 
     if (
         invalid_count or semantics_state == "invalid"
@@ -689,7 +859,11 @@ def _analyze(data):
         analysis_status = "needs_user_confirmation"
     elif not accepted:
         analysis_status = "insufficient_data"
-    elif missing_count or duplicate_rows or decline_rate["calculation_status"] != "calculated" or duration["calculation_status"] != "calculated":
+    elif (
+        missing_count or duplicate_rows
+        or decline_rate["calculation_status"] != "calculated"
+        or duration["calculation_status"] != "calculated"
+    ):
         analysis_status = "calculated_with_warnings"
     else:
         analysis_status = "calculated"
@@ -706,28 +880,34 @@ def _analyze(data):
         "duplicate_event_id_affected_row_count": duplicate_rows,
         "other_invalid_record_count": invalid_count,
         "unconfirmed_mapping_record_count": unconfirmed_count,
+        "status_counts_scope": "decline_rate_eligible",
         "status_counts": status_counts,
         "decline_rate": decline_rate,
         "duration_summary": duration,
         "data_quality": {
-            "missing_event_ids": missing_refs,
+            "missing_event_ids": [
+                {"provenance_id": item["provenance_id"]} for item in missing_items
+            ],
             "duplicate_event_ids": duplicate_groups,
-            "invalid_records": invalid_refs,
-            "unconfirmed_mappings": unconfirmed_refs,
+            "invalid_records": [
+                {"provenance_id": item["provenance_id"]} for item in invalid_items
+            ],
+            "unconfirmed_mappings": [
+                {"provenance_id": item["provenance_id"]}
+                for item in unconfirmed_items
+            ],
             "package_errors": (
                 [{"code": "invalid_duration_semantics", "message": semantics_error}]
                 if semantics_error else []
             ),
         },
-        "source_references": {
-            "accepted": [item["reference"] for item in accepted],
-            "excluded": excluded_refs,
-        },
+        "mapping_definitions": mapping_definitions,
+        "provenance_registry": provenance_registry,
         "limitations": [
             "Results describe only the supplied records and may not represent complete business coverage.",
             "Event counts are not monetary value, quantity, or business transaction volume.",
             "Amounts and quantities are validated but never aggregated.",
-            "Decline rate includes only valid unique approved and declined events.",
+            "Decline rate includes eligible unique approved and declined events.",
             "Duration summaries use supplied duration_seconds only; timestamps are not interpreted as start/end times.",
         ],
     }
@@ -815,15 +995,21 @@ def calculate_file(path):
     return _calculate_file(path)[0]
 
 
+def _output_too_large():
+    return {
+        "schema_version": OUTPUT_SCHEMA,
+        "analysis_status": "output_too_large",
+        "error": {
+            "code": "output_too_large",
+            "message": "Operational metrics output exceeds the size limit.",
+        },
+    }
+
+
 def _limited(report):
-    if len(_serialize(report)) <= MAX_OUTPUT_BYTES:
+    if len((_serialize(report) + "\n").encode("utf-8")) <= MAX_OUTPUT_BYTES:
         return report
-    return _empty_report(
-        report["entity_context"]["entity_id"],
-        report["input_row_count"],
-        code="output_too_large",
-        message="Operational metrics output exceeds the size limit.",
-    )
+    return _output_too_large()
 
 
 def main(argv=None):
@@ -837,7 +1023,7 @@ def main(argv=None):
     sys.stdout.write(_serialize(report) + "\n")
     if input_exit is not None:
         return input_exit
-    if report["analysis_status"] == "invalid_input":
+    if report["analysis_status"] in {"invalid_input", "output_too_large"}:
         return 4
     if report["analysis_status"] in {"needs_user_confirmation", "insufficient_data"}:
         return 3
