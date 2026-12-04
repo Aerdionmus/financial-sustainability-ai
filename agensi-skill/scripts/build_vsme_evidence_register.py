@@ -459,13 +459,13 @@ def _validate_metric_item(key, value, unit, dimensions, add, value_text=None):
         if unit != expected_unit:
             add("invalid_metric_unit", f"This B3 metric requires unit {expected_unit}.")
     elif kind == "volume":
-        if unit not in VOLUME_UNITS:
+        if not isinstance(unit, str) or unit not in VOLUME_UNITS:
             add("invalid_volume_unit", "B6 water metrics require an explicitly supported volume unit (m3, L, or ML).")
     elif kind == "mass":
-        if unit not in MASS_UNITS:
+        if not isinstance(unit, str) or unit not in MASS_UNITS:
             add("invalid_mass_unit", "B7 mass metrics require kg or t.")
     elif kind == "employee_count":
-        if unit not in {"headcount", "FTE"}:
+        if not isinstance(unit, str) or unit not in {"headcount", "FTE"}:
             add("employee_count_unit_required", "Employee counts must use headcount or FTE.")
     elif kind == "count":
         if unit != expected_unit:
@@ -511,8 +511,15 @@ def _validate_item(item, index, entity):
     add = lambda code, message: errors.append(_issue(code, message, index, evidence_id))
     disclosure_id = item.get("disclosure_id")
     datapoint_id = item.get("datapoint_id")
+    key_fields_valid = isinstance(disclosure_id, str) and isinstance(datapoint_id, str)
+    if not isinstance(disclosure_id, str):
+        add("invalid_disclosure_id", "Disclosure identifier must be text.")
+    if not isinstance(datapoint_id, str):
+        add("invalid_datapoint_id", "Datapoint identifier must be text.")
     key = (disclosure_id, datapoint_id)
-    is_compliance_declaration = key == ("B1", "compliance_statement")
+    is_compliance_declaration = (
+        key_fields_valid and key == ("B1", "compliance_statement")
+    )
     is_omission = item.get("reporting_treatment") == "omitted_under_standard_exception"
     if set(item) - ITEM_FIELDS:
         add("unexpected_evidence_field", "Evidence item contains unexpected fields.")
@@ -528,13 +535,15 @@ def _validate_item(item, index, entity):
         add("invalid_evidence_id", "Evidence identifier is missing or invalid.")
     metadata = (
         DP_LOOKUP.get((disclosure_id, datapoint_id))
-        if isinstance(disclosure_id, str) and isinstance(datapoint_id, str)
+        if key_fields_valid
         else None
     )
     if metadata is None:
         add("unknown_datapoint", "Disclosure or datapoint is not in the embedded Basic Module catalogue.")
-    status = item.get("status")
-    treatment = item.get("reporting_treatment")
+    status_value = item.get("status")
+    treatment_value = item.get("reporting_treatment")
+    status = status_value if isinstance(status_value, str) else None
+    treatment = treatment_value if isinstance(treatment_value, str) else None
     if status not in STATUSES:
         add("invalid_evidence_status", "Evidence status is not one of the five permitted values.")
     if treatment not in TREATMENTS:
@@ -614,7 +623,7 @@ def _validate_item(item, index, entity):
         add("unable_to_assess_requires_reason", "Unable to assess status requires a reason.")
     if status == "unable_to_assess" and (has_reported_value or has_reported_unit):
         add("unable_to_assess_has_value_or_unit", "Unable-to-assess evidence cannot contain a reported value or unit.")
-    if key in METRIC_RULES and (
+    if key_fields_valid and key in METRIC_RULES and (
         status in {"available", "partially_available"}
         or (decimal_value is not None and _decimal(decimal_value))
         or item.get("value_text") is not None
@@ -633,7 +642,7 @@ def _validate_item(item, index, entity):
         if status != "available":
             add("compliance_declaration_must_be_available", "A supplied compliance declaration must have available status.")
     if metadata is not None and status in {"available", "partially_available"}:
-        if key in CONTEXT_DATAPOINTS:
+        if key_fields_valid and key in CONTEXT_DATAPOINTS:
             context_value = entity.get(CONTEXT_DATAPOINTS[key])
             if item.get("value_text") != context_value:
                 add("entity_context_mismatch", "B1 context datapoint must match the declared entity context.")
@@ -715,7 +724,11 @@ def _validate_item(item, index, entity):
             "country", "minimum_wage_basis",
         } <= set(dimensions):
             add("minimum_wage_context_required", "Minimum-wage information requires country and direct legal or collective-agreement basis.")
-        if key == ("B10", "employees_at_or_above_applicable_minimum_wage") and item.get("value_text") not in {"yes", "no"}:
+        minimum_wage_value = item.get("value_text")
+        if key == ("B10", "employees_at_or_above_applicable_minimum_wage") and (
+            not isinstance(minimum_wage_value, str)
+            or minimum_wage_value not in {"yes", "no"}
+        ):
             add("minimum_wage_yes_no_required", "Minimum-wage position must be the controlled value yes or no.")
         if key == ("B10", "employees_at_or_above_applicable_minimum_wage") and (
             decimal_value is not None or item.get("unit") is not None
@@ -767,7 +780,7 @@ def _validate_item(item, index, entity):
         "omission_category", "omission_review_date", "omission_still_applicable",
     )):
         add("orphaned_omission_metadata", "Omission metadata requires omitted_under_standard_exception treatment.")
-    if (disclosure_id, datapoint_id) == ("B1", "omitted_disclosures"):
+    if key_fields_valid and key == ("B1", "omitted_disclosures"):
         omitted_pair = (
             dimensions.get("omitted_disclosure_id"),
             dimensions.get("omitted_datapoint_id"),
@@ -799,7 +812,7 @@ def _validate_item(item, index, entity):
         "validation_issues": errors,
         "quality_flags": [],
     }
-    if (disclosure_id, datapoint_id) == ("B1", "compliance_statement"):
+    if is_compliance_declaration:
         record["verification_status"] = "user_reported_unverified"
         record["declaration_attested"] = item.get("declaration_attested")
         record["declared_option"] = item.get("declared_option")
@@ -807,6 +820,7 @@ def _validate_item(item, index, entity):
         record["quality_flags"].append("declaration_text_requires_human_review")
     if (
         disclosure_id == "B4"
+        and isinstance(datapoint_id, str)
         and datapoint_id in {
             "pollutant_emissions_legally_reportable",
             "pollutant_emissions_reported_under_ems",
@@ -1121,7 +1135,21 @@ def calculate_register(data):
                 == ("B1", "compliance_statement")
             )
             is_omission = index in omission_indices
-            if record is not None and (is_compliance_declaration or is_omission):
+            valid_omission_key = (
+                is_omission
+                and isinstance(item.get("disclosure_id"), str)
+                and isinstance(item.get("datapoint_id"), str)
+                and isinstance(item.get("status"), str)
+                and item.get("status") in STATUSES
+            )
+            valid_compliance_status = (
+                is_compliance_declaration
+                and isinstance(item.get("status"), str)
+                and item.get("status") in STATUSES
+            )
+            if record is not None and (
+                valid_compliance_status or valid_omission_key
+            ):
                 record["disclosure_id"] = item["disclosure_id"]
                 record["datapoint_id"] = item["datapoint_id"]
                 records.append(record)
@@ -1147,7 +1175,11 @@ def calculate_register(data):
     _validate_comparison_units(records)
     issues = list(root_issues)
     records_by_index = {item["input_index"]: item for item in records}
-    invalid_by_index = {item["input_index"]: item for item in invalid_items}
+    invalid_by_index = {
+        item["input_index"]: item
+        for item in invalid_items
+        if "input_index" in item
+    }
     duplicate_ids = {
         evidence_id: indices
         for evidence_id, indices in id_indices.items()
@@ -1486,7 +1518,9 @@ def _v2_evidence_coverage(data, report):
     )
     linked_count = sum(
         isinstance(item, dict)
-        and (item.get("disclosure_id"), item.get("datapoint_id")) in DP_LOOKUP
+        and isinstance(item.get("disclosure_id"), str)
+        and isinstance(item.get("datapoint_id"), str)
+        and (item["disclosure_id"], item["datapoint_id"]) in DP_LOOKUP
         for item in evidence_items
     )
     catalogue_record_count = sum(
@@ -1494,6 +1528,21 @@ def _v2_evidence_coverage(data, report):
         for disclosure in report["disclosures"]
         for datapoint in disclosure["datapoints"]
     )
+    records_by_origin = {}
+    for disclosure in report["disclosures"]:
+        for datapoint in disclosure["datapoints"]:
+            for record in datapoint["records"]:
+                origin = record.get("origin")
+                if (
+                    origin is None
+                    and record["reporting_treatment"]
+                    == "omitted_under_standard_exception"
+                ):
+                    origin = "evidence_item"
+                status_counts = records_by_origin.setdefault(
+                    origin, {status: 0 for status in STATUSES}
+                )
+                status_counts[record["status"]] += 1
     return {
         "catalogue_records_generated": len(DP_LOOKUP),
         "catalogue_record_count_semantics": (
@@ -1501,6 +1550,11 @@ def _v2_evidence_coverage(data, report):
         ),
         "record_instances_emitted": catalogue_record_count,
         "record_instances_by_status": report["evidence_inventory"]["by_status"],
+        "record_instances_by_origin": records_by_origin,
+        "record_instances_by_origin_semantics": (
+            "Keys are the exact origin values on emitted records: catalogue_default, "
+            "entity_context.<field>, and evidence_item."
+        ),
         "status_count_scope": (
             "Counts cover emitted generated defaults from the catalogue, entity-context records, and supplied evidence records retained in the register; they do not count every supplied input item or measure evidence completeness."
         ),
@@ -1529,16 +1583,16 @@ def _v2_temporal_assessment(data, report, references):
         isinstance(entity_input, dict)
         and not (set(entity_input) - ENTITY_FIELDS)
     )
-    evidence_items = (
-        data.get("evidence_items")
-        if isinstance(data, dict) and isinstance(data.get("evidence_items"), list)
-        else None
-    )
+    evidence_items = data.get("evidence_items") if isinstance(data, dict) else None
     bounded_evidence_items = (
         evidence_items
-        if evidence_items is not None and len(evidence_items) <= MAX_ITEMS
+        if isinstance(evidence_items, list) and len(evidence_items) <= MAX_ITEMS
         else None
     )
+    temporal_evidence_items = (
+        bounded_evidence_items if bounded_evidence_items is not None else []
+    )
+    temporal_input_usable = bounded_evidence_items is not None
     evidence_date_validation_ran = (
         bounded_evidence_items is not None
         and any(isinstance(item, dict) for item in bounded_evidence_items)
@@ -1548,6 +1602,9 @@ def _v2_temporal_assessment(data, report, references):
         {
             "id": "as-of-date-consistency",
             "state": "not_assessed",
+            "reason": (
+                "The component may display differing as-of dates for review but does not apply a universal equality or consistency rule."
+            ),
             "affected_scope": [
                 "entity_context.reporting_date",
                 "evidence_items[].as_of_date",
@@ -1556,21 +1613,27 @@ def _v2_temporal_assessment(data, report, references):
         {
             "id": "legal-effect-of-reporting-date-comparison",
             "state": "not_assessed",
+            "reason": (
+                "The component does not determine the legal effect or validity of a reporting-date comparison."
+            ),
             "affected_scope": ["entity_context.reporting_date"],
         },
     ]
-    if entity_date_validation_ran or evidence_date_validation_ran:
+    if temporal_input_usable and (
+        entity_date_validation_ran or evidence_date_validation_ran
+    ):
         checks_performed.append({
             "id": "date-format-validation",
             "state": "performed",
             "result": "see_data_quality",
         })
     else:
-        reason = (
-            "No parsed JSON object was available for date-format validation."
-            if not isinstance(data, dict)
-            else "No structurally valid entity context or evidence item object was available for date-format validation."
-        )
+        if not isinstance(data, dict):
+            reason = "No parsed JSON object was available for date-format validation."
+        elif not temporal_input_usable:
+            reason = "A bounded evidence_items array was not available; temporal date validation was not run."
+        else:
+            reason = "No structurally valid entity context or evidence item object was available for date-format validation."
         checks_not_performed.append({
             "id": "date-format-validation",
             "state": "not_assessed",
@@ -1607,7 +1670,7 @@ def _v2_temporal_assessment(data, report, references):
             "state": "not_assessed",
             "reason": reason,
         })
-    if reporting_date_valid and period_order_valid:
+    if temporal_input_usable and reporting_date_valid and period_order_valid:
         in_period = period_start <= reporting_date <= period_end
         checks_performed.append({
             "id": "reporting-date-period-boundary-comparison",
@@ -1626,16 +1689,19 @@ def _v2_temporal_assessment(data, report, references):
         }]
     else:
         potential_inconsistencies = []
+        if not temporal_input_usable:
+            reason = "A bounded evidence_items array was not available for temporal comparison."
+        else:
+            reason = "A valid reporting date and ordered reporting-period boundaries are required."
         checks_not_performed.append({
             "id": "reporting-date-period-boundary-comparison",
             "state": "not_assessed",
-            "reason": "A valid reporting date and ordered reporting-period boundaries are required.",
+            "reason": reason,
             "reference": references["annex_i_voluntary_standard"],
         })
 
     evidence_as_of_date_comparisons = []
-    temporal_evidence_items = evidence_items if evidence_items is not None else []
-    if reporting_date_valid:
+    if temporal_input_usable and reporting_date_valid:
         for input_index, item in enumerate(temporal_evidence_items, start=1):
             if (
                 not isinstance(item, dict)
@@ -1653,10 +1719,10 @@ def _v2_temporal_assessment(data, report, references):
                     "comparison": "different",
                     "consistency_assessment": "not_assessed",
                 })
-    if isinstance(data, dict) and any(
+    if temporal_input_usable and any(
         isinstance(item, dict)
         and item.get("reporting_treatment") == "omitted_under_standard_exception"
-        for item in evidence_items
+        for item in temporal_evidence_items
     ):
         checks_performed.append({
             "id": "omission-reassessment-date",

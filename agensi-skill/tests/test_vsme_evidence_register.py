@@ -215,6 +215,35 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
 
+    def assert_cli_invalid_input(self, data, output_version=None):
+        path = self.root / "invalid-input.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertLessEqual(path.stat().st_size, register.MAX_FILE_BYTES)
+        arguments = [str(path)]
+        if output_version is not None:
+            arguments = ["--output-version", output_version, *arguments]
+        output = io.StringIO()
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            exit_code = register.main(arguments)
+
+        self.assertEqual(exit_code, 4)
+        self.assertEqual(len(output.getvalue().splitlines()), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["analysis_status"], "invalid_input")
+        self.assertTrue(
+            report["data_quality"]["invalid_item_count"]
+            or report["data_quality"]["issues"]
+        )
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(
+            report["schema_version"],
+            register.OUTPUT_SCHEMA_V2
+            if output_version == "v2"
+            else register.OUTPUT_SCHEMA,
+        )
+        return report
+
     def test_all_eleven_disclosures_and_catalogued_datapoints_are_present(self):
         report = register.calculate_register(package())
         actual = {
@@ -1815,6 +1844,119 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(output.getvalue().encode("utf-8"), expected)
 
+    def test_invalid_evidence_items_are_safe_in_v1_and_v2_cli_modes(self):
+        valid_package = package()
+        cases = (
+            (
+                "missing evidence_items",
+                {
+                    key: value
+                    for key, value in valid_package.items()
+                    if key != "evidence_items"
+                },
+            ),
+            ("null evidence_items", {**valid_package, "evidence_items": None}),
+            ("string evidence_items", {**valid_package, "evidence_items": "invalid"}),
+            ("object evidence_items", {**valid_package, "evidence_items": {}}),
+            ("empty root object", {}),
+        )
+        for label, data in cases:
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(label=label, output_version=output_version):
+                    report = self.assert_cli_invalid_input(data, output_version)
+                    if output_version == "v2":
+                        temporal = report["temporal_assessment"]
+                        self.assertEqual(temporal["checks_performed"], [])
+                        not_performed = {
+                            check["id"]: check
+                            for check in temporal["checks_not_performed"]
+                        }
+                        for check_id in (
+                            "date-format-validation",
+                            "evidence-period-alignment",
+                            "reporting-date-period-boundary-comparison",
+                        ):
+                            self.assertEqual(
+                                not_performed[check_id]["state"],
+                                "not_assessed",
+                            )
+
+    def test_v2_over_limit_evidence_items_are_safe_and_not_assessed(self):
+        data = package([{}] * (register.MAX_ITEMS + 1))
+        report = self.assert_cli_invalid_input(data, "v2")
+
+        temporal = report["temporal_assessment"]
+        self.assertEqual(temporal["checks_performed"], [])
+        not_performed = {
+            check["id"]: check
+            for check in temporal["checks_not_performed"]
+        }
+        for check_id in (
+            "date-format-validation",
+            "evidence-period-alignment",
+            "reporting-date-period-boundary-comparison",
+        ):
+            self.assertEqual(not_performed[check_id]["state"], "not_assessed")
+
+    def test_wrong_typed_lookup_fields_are_structured_cli_errors_in_all_modes(self):
+        cases = []
+        for value in (["e-1"], {"id": "e-1"}, None, True):
+            item = evidence(evidence_id=value)
+            cases.append((f"evidence_id={value!r}", package([item])))
+        for field in ("disclosure_id", "datapoint_id"):
+            for value in (["B1"], {}, None, True):
+                item = evidence()
+                item[field] = value
+                cases.append((f"{field}={value!r}", package([item])))
+        for field in ("status", "reporting_treatment"):
+            for value in ([], {}, None, True):
+                item = evidence()
+                item[field] = value
+                cases.append((f"{field}={value!r}", package([item])))
+        omitted_with_invalid_status = evidence(
+            status={},
+            reporting_treatment="omitted_under_standard_exception",
+        )
+        cases.append((
+            "omission with object status",
+            package([omitted_with_invalid_status]),
+        ))
+        b4_with_invalid_datapoint = evidence(
+            disclosure_id="B4",
+            datapoint_id=[],
+        )
+        cases.append((
+            "B4 with array datapoint_id",
+            package([b4_with_invalid_datapoint]),
+        ))
+
+        for value in ([], {}, None, True):
+            item = evidence(
+                disclosure_id="B10",
+                datapoint_id="employees_at_or_above_applicable_minimum_wage",
+                dimensions={"country": "US", "minimum_wage_basis": "law"},
+                value_text=value,
+            )
+            cases.append((f"minimum-wage value_text={value!r}", package([item])))
+
+        for disclosure_id, datapoint_id in (
+            ("B6", "total_water_withdrawal"),
+            ("B7", "total_waste_generated"),
+        ):
+            item = evidence(
+                disclosure_id=disclosure_id,
+                datapoint_id=datapoint_id,
+                value_text=None,
+                value_decimal="1",
+                unit=[],
+            )
+            cases.append((f"{disclosure_id} metric unit array", package([item])))
+
+        for label, data in cases:
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(label=label, output_version=output_version):
+                    self.assert_cli_invalid_input(data, output_version)
+
     def test_v2_cli_example_matches_separate_golden_fixture(self):
         input_path = EXAMPLES_DIR / "vsme_evidence_input.json"
         expected = (EXAMPLES_DIR / "vsme_evidence_output_v2.json").read_bytes()
@@ -2097,6 +2239,50 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         self.assertEqual(coverage["disclosure_completeness"]["state"], "not_assessed")
         for scope_term in ("generated defaults", "entity-context records", "supplied evidence records"):
             self.assertIn(scope_term, coverage["status_count_scope"])
+        self.assertEqual(
+            coverage["record_instances_by_origin"],
+            {
+                "catalogue_default": {
+                    status: (
+                        coverage["record_instances_by_status"][status]
+                        - (2 if status == "available" else 0)
+                    )
+                    for status in register.STATUSES
+                },
+                "entity_context.reporting_basis": {
+                    "available": 1,
+                    "partially_available": 0,
+                    "missing": 0,
+                    "not_applicable": 0,
+                    "unable_to_assess": 0,
+                },
+                "entity_context.selected_module": {
+                    "available": 1,
+                    "partially_available": 0,
+                    "missing": 0,
+                    "not_applicable": 0,
+                    "unable_to_assess": 0,
+                },
+            },
+        )
+
+    def test_v2_mixed_origin_status_breakdown_reconciles_with_aggregate_counts(self):
+        report = register.calculate_register_v2(package([evidence()]))
+        coverage = report["evidence_inventory"]
+        origins = coverage["record_instances_by_origin"]
+        self.assertEqual(origins["evidence_item"]["available"], 1)
+        self.assertEqual(origins["entity_context.reporting_basis"]["available"], 1)
+        self.assertEqual(origins["entity_context.selected_module"]["available"], 1)
+        self.assertEqual(
+            sum(sum(counts.values()) for counts in origins.values()),
+            coverage["record_instances_emitted"],
+        )
+        for status in register.STATUSES:
+            self.assertEqual(
+                sum(counts[status] for counts in origins.values()),
+                coverage["record_instances_by_status"][status],
+            )
+        self.assertEqual(coverage["evidence_records_supplied"], 1)
 
     def test_v2_temporal_assessment_flags_out_of_period_without_legal_invalidity(self):
         report = register.calculate_register_v2(
@@ -2186,6 +2372,15 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
             check["id"] == "as-of-date-consistency"
             for check in temporal["checks_not_performed"]
         ))
+        not_performed = {
+            check["id"]: check for check in temporal["checks_not_performed"]
+        }
+        for check_id in (
+            "as-of-date-consistency",
+            "legal-effect-of-reporting-date-comparison",
+        ):
+            self.assertEqual(not_performed[check_id]["state"], "not_assessed")
+            self.assertTrue(not_performed[check_id]["reason"])
 
     def test_v2_b9_legal_qualifier_applies_only_to_fatalities(self):
         report = register.calculate_register_v2(package())

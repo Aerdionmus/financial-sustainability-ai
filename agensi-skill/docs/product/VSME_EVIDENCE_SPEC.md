@@ -209,11 +209,17 @@ V2 retains the V1 disclosures, records, and `data_quality`, and adds:
   Status counts cover emitted generated defaults from the catalogue,
   entity-context records, and supplied evidence records retained in the
   register. They do not count every
-  supplied input item or represent evidence completeness.
+  supplied input item or represent evidence completeness. The additive
+  `record_instances_by_origin` breakdown reports the exact record origins
+  (`catalogue_default`, `entity_context.<field>`, and `evidence_item`) and
+  reconciles with the aggregate status counts.
 - `temporal_assessment` lists checks performed and not performed, flags a
   reporting date outside the declared period as a non-fatal review warning,
   and records evidence `as_of_date` differences without requiring equality
-  with the reporting date. Date comparison does not determine legal validity.
+  with the reporting date. An unusable `evidence_items` value prevents
+  temporal checks from being reported as performed. Permanent `not_assessed`
+  checks state why they are not performed. Date comparison does not determine
+  legal validity.
 - `standard.regulatory_references` distinguishes Annex I — Voluntary Standard,
   Annex I, Appendix C — financial-market-participant background information,
   and Annex II — value-chain-cap datapoints. The B9 legal qualifier appears
