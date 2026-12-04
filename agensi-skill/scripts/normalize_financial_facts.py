@@ -11,6 +11,8 @@ from decimal import (
     Context,
     Decimal,
     DecimalException,
+    Inexact,
+    Overflow,
     ROUND_HALF_EVEN,
     Underflow,
     localcontext,
@@ -37,13 +39,35 @@ CONCEPTS = FLOW | BALANCE
 MAPPING = set("unmapped proposed user_confirmed rejected conflicting".split())
 SIGN_TREATMENTS = set("preserve_reported_sign normalize_cogs_to_positive_expense_magnitude".split())
 PRESERVE_SIGN = set("revenue current_assets current_liabilities total_liabilities total_assets".split())
+FACT_FIELDS = frozenset({
+    "fact_id", "entity_id", "reporting_boundary", "statement_type",
+    "period_start", "period_end", "reporting_date", "accounting_framework",
+    "framework_metadata_status", "framework_version", "original_account_label",
+    "canonical_concept", "proposed_concept", "mapping_status",
+    "mapping_confirmation", "reported_amount", "currency_code", "unit",
+    "scale_multiplier", "scale_source", "scale_confirmation_reference",
+    "sign_confirmation", "source_file_reference", "source_row_reference",
+    "notes", "source_provenance",
+})
 DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 DECIMAL_CONTEXT = Context(prec=34, rounding=ROUND_HALF_EVEN)
 DECIMAL_CONTEXT.traps[Underflow] = True
+DECIMAL_CONTEXT.traps[Inexact] = True
 
 
 class DuplicateKeyError(ValueError):
     pass
+
+
+class NonStandardConstantError(ValueError):
+    pass
+
+
+class JSONNumber:
+    __slots__ = ("token",)
+
+    def __init__(self, token):
+        self.token = token
 
 
 def _add(record, code, severity, field, target="issues"):
@@ -141,6 +165,10 @@ def _temporal(fact, statement, result):
 def _confirmation(value, fields, result, field):
     if not isinstance(value, dict):
         _error(result, "invalid_confirmation", field)
+        return None
+    numeric_field = _number_path(value, field)
+    if numeric_field is not None:
+        _error(result, "invalid_confirmation", numeric_field)
         return None
     for key in sorted(fields - {"confirmed_at"}):
         item = value.get(key)
@@ -317,12 +345,21 @@ def _fact(fact, duplicate_ids):
         }
         _error(result, "invalid_fact_type", "")
         return result
-    result = dict(fact)
+    result = {
+        field: None if _number_path(value, field) is not None else value
+        for field, value in fact.items()
+    }
+    reported_amount = fact.get("reported_amount")
+    if reported_amount is not None and not isinstance(reported_amount, str):
+        reported_amount = None
     result.update({
-        "reported_amount": fact.get("reported_amount"), "normalized_amount": None,
+        "reported_amount": reported_amount, "normalized_amount": None,
         "sign_normalization": None, "calculation_amount": None,
         STATUS: "prepared", "issues": [],
     })
+    scale_multiplier = fact.get("scale_multiplier")
+    if scale_multiplier is not None and not isinstance(scale_multiplier, str):
+        result["scale_multiplier"] = None
     fact_id = fact.get("fact_id")
     if (not isinstance(fact_id, str) or not fact_id.strip() or len(fact_id) > 256
             or fact_id != fact_id.strip() or any(
@@ -393,6 +430,12 @@ def _fact(fact, duplicate_ids):
         except OverflowError:
             has_error = True
             _error(result, "derived_amount_too_large", "normalized_amount")
+        except (Underflow, Overflow):
+            has_error = True
+            _error(result, "decimal_arithmetic_error", "reported_amount")
+        except Inexact:
+            has_error = True
+            _error(result, "decimal_precision_exceeded", "normalized_amount")
         except DecimalException:
             has_error = True
             _error(result, "decimal_arithmetic_error", "reported_amount")
@@ -420,8 +463,8 @@ def _serialize(report):
     return json.dumps(report, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
 
-def _package_issue(report, code, severity="error"):
-    _add(report, code, severity, "", "package_issues")
+def _package_issue(report, code, severity="error", field=""):
+    _add(report, code, severity, field, "package_issues")
 
 
 def _limited(report):
@@ -446,6 +489,12 @@ def prepare_package(data):
     facts = data.get("facts")
     if not isinstance(facts, list):
         _package_issue(report, "invalid_facts_array")
+        return report
+    unsupported_number_field = _unsupported_fact_number_field(facts)
+    if unsupported_number_field is not None:
+        _package_issue(
+            report, "unsupported_fact_json_number", field=unsupported_number_field
+        )
         return report
     if not facts:
         _package_issue(report, "empty_facts")
@@ -497,7 +546,42 @@ def prepare_package(data):
 
 
 def _constant(_value):
-    raise ValueError()
+    raise NonStandardConstantError()
+
+
+def _number_path(value, path):
+    pending = [(value, path)]
+    while pending:
+        current, current_path = pending.pop()
+        if isinstance(current, JSONNumber) or type(current) in {int, float}:
+            return current_path
+        if isinstance(current, dict):
+            pending.extend(
+                (item, f"{current_path}.{key}") for key, item in current.items()
+            )
+        elif isinstance(current, list):
+            pending.extend(
+                (item, f"{current_path}[{index}]")
+                for index, item in enumerate(current)
+            )
+    return None
+
+
+def _unsupported_fact_number_field(facts):
+    for index, fact in enumerate(facts):
+        if not isinstance(fact, dict):
+            continue
+        for field, value in fact.items():
+            if field in FACT_FIELDS:
+                continue
+            path = _number_path(value, f"facts[{index}].{field}")
+            if path is not None:
+                return path
+    return None
+
+
+def _json_number(token):
+    return JSONNumber(token)
 
 
 def _input_error(code):
@@ -523,10 +607,12 @@ def prepare_file(path):
     try:
         data = json.loads(
             text, object_pairs_hook=_unique_object, parse_constant=_constant,
-            parse_float=_constant,
+            parse_int=_json_number, parse_float=_json_number,
         )
     except DuplicateKeyError:
         return _input_error("duplicate_json_key")
+    except NonStandardConstantError:
+        return _input_error("nonstandard_json_constant")
     except (RecursionError, ValueError):
         return _input_error("malformed_json")
     return prepare_package(data)

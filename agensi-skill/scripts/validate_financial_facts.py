@@ -13,6 +13,7 @@ OUTPUT_VERSION = "financial-fact-validation.v1"
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_FACTS = 100_000
 MAX_TEXT = 2_048
+MAX_AMOUNT_TEXT = 128
 STATEMENTS = set("income_statement balance_sheet cash_flow_statement".split())
 FLOW = set("revenue cost_of_goods_sold operating_income net_income".split())
 BALANCE = set("current_assets current_liabilities total_liabilities total_assets".split())
@@ -208,8 +209,8 @@ def _mapping(fact, statement, result):
     return proposed
 
 
-def _decimal(value):
-    if not isinstance(value, str) or not DECIMAL.fullmatch(value):
+def _decimal(value, limit=MAX_AMOUNT_TEXT):
+    if not isinstance(value, str) or len(value) > limit or not DECIMAL.fullmatch(value):
         return None
     try:
         parsed = Decimal(value)
@@ -224,7 +225,9 @@ def _scale(fact, result):
         _need(result, "scale_multiplier", "scale_confirmation_missing")
     else:
         parsed = _decimal(value)
-        if parsed is None or parsed.is_zero() or parsed.is_signed():
+        if parsed is None:
+            _error(result, "invalid_decimal", "scale_multiplier")
+        elif parsed.is_zero() or parsed.is_signed():
             _error(result, "invalid_scale_multiplier", "scale_multiplier")
     for field in ("scale_source", "scale_confirmation_reference"):
         _string(fact, field, result)

@@ -1,7 +1,7 @@
 # SustainAI Finance — Independent Financial Ratio Test Cases
 
-**Status:** Hand-calculated specification fixtures; they complement, but do not replace, executable tests or runtime verification.
-**Purpose:** Independently check formulas, eligibility, and status behavior before a financial engine is implemented.
+**Status:** V1 calculation fixtures and V2 implementation-aligned acceptance scenarios; these complement, but do not replace, executable tests or runtime verification.
+**Purpose:** Independently check formulas, eligibility, grouping, and status behavior.
 
 ## 1. Fixture conventions
 
@@ -127,17 +127,22 @@ These are component-level preparation checks, not ratio calculations. They verif
 | FN-03 | Reported `"1.5"`, confirmed fractional multiplier `"0.1"` | `normalized_amount="0.15"` using Decimal arithmetic. |
 | FN-04 | Two compatible facts use different explicitly confirmed multipliers | Normalize each fact independently to base currency units; preserve the separate source amounts and do not aggregate. |
 | FN-05 | Missing multiplier, scale source, or scale confirmation reference | `needs_user_confirmation`; keep a present reported amount; normalized and calculation values are null. |
-| FN-06 | Multiplier is zero, negative, malformed, or over 128 characters | `invalid_input`; no derived amount. |
-| FN-07 | Reported or scale decimal string exceeds 128 characters | `invalid_input`; retain the supplied reported field if present without using it. |
-| FN-08 | Decimal multiplication exceeds 34 significant digits, including half-even ties | Round in the fixed 34-digit context using `ROUND_HALF_EVEN`; preserve the source string. |
+| FN-06 | Multiplier is malformed or over 128 characters | `invalid_decimal`; no derived amount. A well-formed zero or negative multiplier is `invalid_scale_multiplier`. |
+| FN-07 | Reported amount or scale multiplier is exactly 128 characters, then 129 characters | Both components accept a valid 128-character decimal string and reject a 129-character string as `invalid_decimal`. |
+| FN-08 | Decimal multiplication would discard non-zero significant digits at 34-digit precision, including half-even ties | `invalid_input` with error issue `decimal_precision_exceeded` on `normalized_amount`; preserve the source string and clear all derived amounts. |
 | FN-09 | Small/large scientific-notation input and values with trailing zeroes | Derived values use plain decimal notation without exponent or insignificant trailing zeroes. |
 | FN-10 | A derived negative zero | Serialize the derived value as `"0"`; preserve the original reported sign/string. |
-| FN-11 | Numeric JSON amount, `NaN`, `Infinity`, non-decimal string, or malformed JSON | Reject as invalid; do not emit raw input in issues. |
+| FN-11 | JSON numeric amount or multiplier, non-finite decimal string, bare `NaN`/`Infinity`, non-decimal string, or malformed JSON | Amount/multiplier numeric values and malformed decimal strings are `invalid_decimal`; bare non-standard constants are `nonstandard_json_constant`; reject duplicate JSON keys as `duplicate_json_key`. |
 | FN-12 | Negative COGS with the correct confirmed treatment | Keep negative `reported_amount` and `normalized_amount`; use positive `calculation_amount`; record factor `"-1"` and confirmation reference. |
 | FN-13 | Negative COGS without confirmation or with `preserve_reported_sign` | `needs_user_confirmation`; preserve normalized negative value; calculation value is null. |
 | FN-14 | Negative revenue or unusual negative balance value with `preserve_reported_sign` | Keep the sign in all amount representations; no sign normalization. |
 | FN-15 | Negative operating income or net income | Valid loss; retain the negative calculation amount without sign confirmation or transformation. |
 | FN-16 | Proposed/unmapped account mapping with valid amount and scale | May retain normalized amount; never promote the mapping; `calculation_amount` remains null and status needs confirmation. |
+| FN-25 | Exact multiplication discards only insignificant trailing zeros at 34-digit precision | Keep the fact valid and serialize the exact numeric result without insignificant trailing zeros. |
+| FN-26 | Paired validator/normalizer input has valid decimal strings, mappings, confirmations, and temporal fields | Validator `valid` means input-contract validation passed; it does not guarantee normalization success. |
+| FN-27 | Valid input multiplication loses non-zero digits at 34-digit precision | Validator remains `valid`; normalizer returns `invalid_input` with `decimal_precision_exceeded`. This is an intentional pipeline distinction. |
+| FN-28 | Valid input derives a canonical plain-decimal amount over 256 characters | Validator remains `valid`; normalizer returns `invalid_input` with `derived_amount_too_large`. Exactly 256 characters remains acceptable. |
+| FN-29 | JSON integer, decimal, or exponent number occurs in an amount, multiplier, fact property, or unknown root property | Amount/multiplier numeric values are `invalid_decimal` and output as null. Numeric values in unknown fact properties are explicitly rejected as `unsupported_fact_json_number`; known non-decimal fields retain their existing field validation and are nulled in invalid reports. Unknown root properties keep the `unknown_root_field` warning-and-ignore behavior, including when their values contain numbers. Bare `NaN`/`Infinity` constants remain rejected as `nonstandard_json_constant`. |
 | FN-17 | Missing reported amount | Reported, normalized, and calculation amounts remain null; never substitute zero. |
 | FN-18 | Scale source text suggests a different scale from the explicit confirmed multiplier | Use only the explicit multiplier; never infer or override scale from prose, magnitude, label, or currency. |
 | FN-19 | Invalid date/statement shape, framework metadata, mapping/sign confirmation, currency/unit, or unsafe source path | `invalid_input`; do not produce calculation-ready amounts. |
@@ -183,6 +188,40 @@ The standalone ratio engine accepts `financial-facts-prepared.v1`, emits all fiv
 | RE-28 | Normalized amount differs from reported amount multiplied by the confirmed scale, including zero and sign cases | `invalid_input`, `normalized_amount_mismatch`; retain supplied amounts unchanged and do not calculate from the recomputed value. Matching positive, negative operating-income, and confirmed negative-COGS values remain eligible under the normalizer's 34-digit `ROUND_HALF_EVEN` context. |
 | RE-29 | Actual normalizer CLI output passed directly to the ratio engine | The prepared JSON remains unchanged and contains no ratios; available gross and operating margins calculate, while the three ratios missing required concepts return `insufficient_data`. Separately, the ratio-engine fixture calculates all five ratios. |
 
-## 10. Review use
+## 10. V2 acceptance scenarios A–Y
+
+These scenarios use the implemented `financial-ratio-results.v2` contract and the corrected H8B.1/H8B.2 semantics. Unless a row says otherwise, inputs are valid prepared facts with explicit mapping and scale confirmations, and all values are synthetic. Group status depends only on that group's ratios; unresolved facts never change an arbitrary group's status.
+
+| ID | Input / variation | Expected V2 behavior |
+|---|---|---|
+| A | One complete income-statement period; no balance-sheet facts | Emit one flow group with three calculated margins. `package_status=calculated`; absent stock families do not make it partial; exit `0`. |
+| B | Two complete periods for the same entity, boundary, framework, currency, and unit, with different amounts | Emit two independently identified flow groups, three margins each; no ratio may use fact IDs from the other period. Both groups and package are calculated; exit `0`. |
+| C | Three complete periods, supplied out of chronological order | Emit three separate groups in deterministic order; each ratio retains only its period's inputs. Reordering source facts does not change results or group IDs. |
+| D | Overlapping or different-length flow intervals | Treat each exact `(period_start, period_end)` pair as a distinct group. Do not annualize, prorate, interpolate, or combine intervals. |
+| E | Same period and financial values for two entities | Emit independent groups by entity; no cross-entity completion. |
+| F | Same entity and period but different reporting boundaries | Emit independent groups by boundary; do not combine entity-only and consolidated facts. |
+| G | Complete income-statement facts and complete balance-sheet facts | Emit flow and stock groups separately, with three margins and two point-in-time ratios respectively; no temporal-model substitution. |
+| H | Two balance-sheet dates for the same entity and boundary | Emit separate stock groups for each exact `reporting_date`; do not combine dates. |
+| I | Same period but different user-declared frameworks | Partition into separate groups; no cross-framework completion. |
+| J | Same declared framework with different known versions, or one known and one null version | Partition by version; do not pair facts across groups. With a single group where both versions are null, calculation may proceed when all other gates and relevant confirmations pass; no version is inferred. |
+| K | Earlier period has valid revenue, COGS, operating income, and net income. Later period has valid revenue, COGS, and operating income, but invalid net income. | Earlier ratio statuses are `[calculated, calculated, calculated]`; later statuses are `[calculated, calculated, invalid_input]`. Later gross inputs are `[revenue, COGS]`, operating inputs `[operating income, revenue]`, and net inputs `[net income, revenue]`, all from the later period. Earlier group is `calculated`; later group and package are `partial`; CLI exit `4`. Successful earlier results remain in stdout when preflight passes. |
+| L | One complete group and one incomplete group | The complete group stays `calculated`; the incomplete group's status follows only its own ratios (for example, `partial` if any ratio calculates). Package status is `partial`; exit `3` absent invalidity. |
+| M | Duplicate candidates for a required concept in the same context | Do not sum, average, or select a candidate. Affected ratios are `needs_user_confirmation / conflicting_facts`; group status is determined by its full set of ratio results. |
+| N | Duplicate fact identifiers | Mark affected ratio results invalid and emit `invalid_fact`; do not silently deduplicate. CLI exit `4`. |
+| O | `framework_metadata_status=unknown`, with framework and version null | Keep each ratio-relevant fact unresolved with `needs_user_confirmation / framework_unknown`; do not create an arbitrary group. Emit `unresolved_fact_context`; exit `3` absent invalidity. |
+| P | `framework_metadata_status` is absent | Unresolved fact has `resolution_status=invalid_input`, reason codes including `invalid_input` and `missing_context`, and original source issue `missing_required_field`. Emit both `invalid_fact` and `unresolved_fact_context`; exit `4`. |
+| Q | A successful group plus a separate fact with missing entity, boundary, or temporal context | Keep the successful group's status unchanged. Record the fact as unresolved with `insufficient_data / missing_context`; package is `partial`; exit `3` absent invalidity. |
+| R | Complete group context but an unconfirmed/proposed mapping | Keep the fact in the identifiable group, but do not use the proposed mapping as confirmed. Affected ratios require confirmation; no arbitrary group status change; exit `3` absent invalidity. |
+| S | Successful group plus a malformed/invalid-context fact whose identity cannot be established | Keep the successful group `calculated`; report the other fact as unresolved `invalid_input`, with both `invalid_fact` and `unresolved_fact_context`. Package is `partial`; exit `4`. |
+| T | Prepared package contains an empty `facts` array | Reject as `invalid_package`; return `package_status=not_calculated` with no calculation groups; CLI exit `4`. |
+| U | A group's denominator is zero and another group is valid | The affected ratio is `not_calculated / zero_denominator`; other ratios/groups remain isolated and calculable. Package status is `partial` if at least one ratio calculates; exit `3`. |
+| V | A required concept exists only in incompatible contexts | Emit `incompatible_context_candidate` diagnostics with required `candidate_concept`, aggregation key `(affected_group_id, affected_ratio_id, candidate_concept)`, all sorted candidate IDs, and differing context dimensions. Do not use candidates to complete the ratio. |
+| W | Same valid input supplied in different fact orders | Emit structurally identical deterministic output, canonical group IDs, and sorted group/diagnostic ordering. |
+| X | Facts use different confirmed scale multipliers but normalize to base units; or a valid context contains an invalid amount | Scale multiplier does not split a group and is not reapplied; preserve each scale reference. An invalid amount remains isolated in its identifiable group and affects only its ratio, with package exit `4` if invalid. |
+| Y | Input/fact/output size boundaries | Exactly 5 MiB of valid JSON passes the input-size gate; 5 MiB + 1 byte returns `input_too_large`/error and exit `4`. Exactly `MAX_FACTS` passes the fact-count gate; `MAX_FACTS + 1` returns `fact_limit_exceeded`/error and exit `4` (a patched limit may make the test efficient). The conservative output upper bound at exactly the configured limit passes; one byte over returns the fixed `output_too_large` envelope before ratio evaluation. Count serialized JSON as UTF-8 bytes including the final newline; never truncate diagnostics or candidate IDs. |
+
+`package_status` and CLI exit are independent. If at least one ratio calculates and another is blocked, the package is `partial`; an invalid fact still makes the CLI exit `4`. If no ratio calculates, package status is `not_calculated` even when unresolved or invalid conditions exist. A successful group is retained for any non-zero exit when normal output preflight succeeds.
+
+## 11. Review use
 
 These are specification-level expected results for independent implementation tests. A future automated suite should encode each case, assert both status and value/reason, and verify source fact lineage. A passing arithmetic test does not validate account mappings or establish a universal interpretation.
