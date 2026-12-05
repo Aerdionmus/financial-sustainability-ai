@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -244,6 +245,30 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         )
         return report
 
+    def run_cli_subprocess(self, data, output_version=None):
+        path = self.root / "subprocess-input.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertLessEqual(path.stat().st_size, register.MAX_FILE_BYTES)
+        arguments = [sys.executable, str(SCRIPT_DIR / "build_vsme_evidence_register.py")]
+        if output_version is not None:
+            arguments.extend(["--output-version", output_version])
+        arguments.append(str(path))
+        completed = subprocess.run(
+            arguments,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(len(completed.stdout.splitlines()), 1)
+        report = json.loads(completed.stdout)
+        self.assertEqual(
+            report["schema_version"],
+            register.OUTPUT_SCHEMA_V2
+            if output_version == "v2"
+            else register.OUTPUT_SCHEMA,
+        )
+        return completed, report
+
     def test_all_eleven_disclosures_and_catalogued_datapoints_are_present(self):
         report = register.calculate_register(package())
         actual = {
@@ -303,6 +328,36 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         self.assertEqual(inventory["by_disclosure"], expected_by_disclosure)
         self.assertEqual(inventory["datapoint_instance_count"], instance_count)
         self.assertEqual(report["analysis_status"], "generated_with_warnings")
+
+    def test_omission_reporting_treatment_does_not_reclassify_status_counts(self):
+        omitted = omitted_evidence(
+            status="available",
+            value_text="withheld content",
+            dimensions={
+                "pollutant": "nitrogen oxides",
+                "environmental_medium": "air",
+                "competent_authority": "environmental regulator",
+            },
+        )
+        reference = b1_omission_reference()
+        baseline = register.calculate_register(package([reference]))
+        report = register.calculate_register(package([reference, omitted]))
+        record = datapoint(
+            report,
+            "B4",
+            "pollutant_emissions_legally_reportable",
+        )["records"][0]
+
+        self.assertEqual(record["status"], "available")
+        self.assertEqual(
+            record["reporting_treatment"],
+            "omitted_under_standard_exception",
+        )
+        self.assertNotIn("value_text", record)
+        self.assertEqual(
+            report["evidence_inventory"]["by_status"]["available"],
+            baseline["evidence_inventory"]["by_status"]["available"] + 1,
+        )
 
     def test_b1_selected_option_does_not_generate_a_compliance_declaration(self):
         report = register.calculate_register(package())
@@ -1900,11 +1955,11 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
 
     def test_wrong_typed_lookup_fields_are_structured_cli_errors_in_all_modes(self):
         cases = []
-        for value in (["e-1"], {"id": "e-1"}, None, True):
+        for value in (["e-1"], {"id": "e-1"}, [[]], None, True, ["a"]):
             item = evidence(evidence_id=value)
             cases.append((f"evidence_id={value!r}", package([item])))
         for field in ("disclosure_id", "datapoint_id"):
-            for value in (["B1"], {}, None, True):
+            for value in (["B1"], {}, [[]], None, True, ["a"]):
                 item = evidence()
                 item[field] = value
                 cases.append((f"{field}={value!r}", package([item])))
@@ -1956,6 +2011,591 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
             for output_version in (None, "v1", "v2"):
                 with self.subTest(label=label, output_version=output_version):
                     self.assert_cli_invalid_input(data, output_version)
+
+    def test_key_normalization_is_total_and_type_preserving(self):
+        base = {
+            "disclosure_id": "B1",
+            "datapoint_id": "legal_form",
+            "dimensions": {},
+            "period_start": None,
+            "period_end": None,
+            "as_of_date": None,
+            "boundary": "demo-co",
+        }
+        cases = (
+            ("array", []),
+            ("object", {}),
+            ("nested_array", [[]]),
+            ("null", None),
+            ("boolean", True),
+            ("string_array", ["a"]),
+        )
+        key_fields = (
+            "disclosure_id",
+            "datapoint_id",
+            "period_start",
+            "period_end",
+            "as_of_date",
+            "boundary",
+            "dimensions",
+        )
+        for field in key_fields:
+            for label, value in cases:
+                record = dict(base)
+                record[field] = value
+                with self.subTest(
+                    datapoint_id=base["datapoint_id"],
+                    field=field,
+                    mutation=label,
+                    output_version="direct",
+                ):
+                    key = register._key(record)
+                    self.assertEqual(key, register._key(record))
+                    self.assertIsInstance(hash(key), int)
+
+        self.assertNotEqual(
+            register._key({**base, "boundary": True}),
+            register._key({**base, "boundary": 1}),
+        )
+        self.assertEqual(
+            register._key({**base, "boundary": {"b": [[]], "a": {}}}),
+            register._key({**base, "boundary": {"a": {}, "b": [[]]}}),
+        )
+
+    def test_retained_invalid_key_fields_are_structured_cli_errors_in_all_modes(self):
+        cases = []
+        boundary_values = (
+            ("array", []),
+            ("object", {}),
+            ("nested_object", {"nested": [[]]}),
+        )
+        for label, value in boundary_values:
+            cases.append((
+                f"omission boundary {label}",
+                package([omitted_evidence(boundary=value)]),
+                "invalid_text_field",
+                "omission_missing_b1_reference",
+            ))
+            cases.append((
+                f"B1 declaration boundary {label}",
+                package([compliance_declaration(boundary=value)]),
+                "invalid_text_field",
+                None,
+            ))
+        for field in ("disclosure_id", "datapoint_id"):
+            for label, value in (
+                ("array", []),
+                ("object", {}),
+                ("nested_array", [[]]),
+            ):
+                item = omitted_evidence(**{field: value})
+                code = (
+                    "invalid_disclosure_id"
+                    if field == "disclosure_id"
+                    else "invalid_datapoint_id"
+                )
+                cases.append((
+                    f"omission {field} {label}",
+                    package([item]),
+                    code,
+                    None,
+                ))
+
+        for label, data, expected_code, additional_code in cases:
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(
+                    label=label,
+                    mutation=label,
+                    output_version=output_version or "default_v1",
+                ):
+                    report = self.assert_cli_invalid_input(data, output_version)
+                    rendered = json.dumps(report)
+                    self.assertIn(expected_code, rendered)
+                    if additional_code is not None:
+                        self.assertIn(additional_code, rendered)
+                    self.assertEqual(report["analysis_status"], "invalid_input")
+
+    def test_omission_identifier_cross_references_through_standalone_cli(self):
+        invalid_identifier_cases = (
+            ("disclosure_id_array", "disclosure_id", []),
+            ("disclosure_id_object", "disclosure_id", {}),
+            ("datapoint_id_array", "datapoint_id", []),
+            ("datapoint_id_object", "datapoint_id", {}),
+            ("nested_disclosure_id", "disclosure_id", {"nested": [[]]}),
+            ("nested_datapoint_id", "datapoint_id", ["nested", {}]),
+        )
+        for label, field, value in invalid_identifier_cases:
+            item = omitted_evidence(**{field: value})
+            expected_code = (
+                "invalid_disclosure_id"
+                if field == "disclosure_id"
+                else "invalid_datapoint_id"
+            )
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(
+                    label=label,
+                    field=field,
+                    mutation=label,
+                    output_version=output_version or "default_v1",
+                ):
+                    completed, report = self.run_cli_subprocess(
+                        package([item]),
+                        output_version,
+                    )
+                    self.assertEqual(completed.returncode, 4)
+                    self.assertEqual(completed.stderr, "")
+                    self.assertEqual(report["analysis_status"], "invalid_input")
+                    rendered = json.dumps(report)
+                    self.assertIn(expected_code, rendered)
+                    self.assertNotIn("omission_missing_b1_reference", rendered)
+
+        for has_b1_reference in (False, True):
+            items = [omitted_evidence()]
+            if has_b1_reference:
+                items.insert(0, b1_omission_reference())
+            expected_exit = 0 if has_b1_reference else 4
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(
+                    label="valid identifiers",
+                    field="disclosure_id+datapoint_id",
+                    mutation="with_b1_reference" if has_b1_reference else "without_b1_reference",
+                    output_version=output_version or "default_v1",
+                ):
+                    completed, report = self.run_cli_subprocess(
+                        package(items),
+                        output_version,
+                    )
+                    self.assertEqual(completed.returncode, expected_exit)
+                    self.assertEqual(completed.stderr, "")
+                    if has_b1_reference:
+                        self.assertNotEqual(report["analysis_status"], "invalid_input")
+                        self.assertNotIn(
+                            "omission_missing_b1_reference",
+                            json.dumps(report),
+                        )
+                    else:
+                        self.assertEqual(report["analysis_status"], "invalid_input")
+                        self.assertIn(
+                            "omission_missing_b1_reference",
+                            json.dumps(report),
+                        )
+
+    def test_invalid_status_omission_keeps_applicable_b1_reference_diagnostic(self):
+        item = omitted_evidence(status={})
+        for output_version in (None, "v1", "v2"):
+            with self.subTest(output_version=output_version or "default_v1"):
+                report = self.assert_cli_invalid_input(package([item]), output_version)
+                self.assertIn(
+                    "omission_missing_b1_reference",
+                    json.dumps(report),
+                )
+                self.assertIn("invalid_evidence_status", json.dumps(report))
+
+        report = register.calculate_register(package([item]))
+        issue_codes = {
+            issue["code"] for issue in report["data_quality"]["issues"]
+        }
+        invalid_item_codes = {
+            issue["code"]
+            for invalid_item in report["data_quality"]["invalid_items"]
+            for issue in invalid_item["issues"]
+        }
+        self.assertIn("omission_missing_b1_reference", issue_codes)
+        self.assertIn("omission_missing_b1_reference", invalid_item_codes)
+        self.assertIn("invalid_evidence_status", invalid_item_codes)
+        self.assertEqual(report["analysis_status"], "invalid_input")
+
+        referenced_report = register.calculate_register(
+            package([b1_omission_reference(), item])
+        )
+        referenced_codes = {
+            issue["code"] for issue in referenced_report["data_quality"]["issues"]
+        }
+        self.assertNotIn("omission_missing_b1_reference", referenced_codes)
+
+    def test_boolean_reporting_treatment_is_invalid_and_retained_as_null(self):
+        item = compliance_declaration(reporting_treatment=True)
+        for output_version in (None, "v1", "v2"):
+            with self.subTest(output_version=output_version or "default_v1"):
+                report = self.assert_cli_invalid_input(
+                    package([item]),
+                    output_version,
+                )
+                record = datapoint(
+                    report,
+                    "B1",
+                    "compliance_statement",
+                )["records"][0]
+                self.assertIsNone(record["reporting_treatment"])
+                self.assertIn(
+                    "invalid_reporting_treatment",
+                    json.dumps(report),
+                )
+
+    def test_generated_type_matrix_covers_datapoints_and_item_fields(self):
+        typed_values = (
+            ("array", []),
+            ("object", {}),
+            ("nested_array", [[]]),
+            ("null", None),
+            ("boolean", True),
+            ("string_array", ["a"]),
+        )
+        non_null_values = tuple(
+            case for case in typed_values if case[0] != "null"
+        )
+        item_case_count = 0
+
+        datapoint_pairs = sorted(register.DP_LOOKUP)
+        self.assertEqual(len(datapoint_pairs), 53)
+        for index, (disclosure_id, datapoint_id) in enumerate(datapoint_pairs):
+            if (disclosure_id, datapoint_id) == ("B1", "omitted_disclosures"):
+                base = b1_omission_reference()
+            else:
+                base = evidence(
+                    f"matrix-{index}",
+                    disclosure_id,
+                    datapoint_id,
+                    status="missing",
+                    reporting_treatment="undetermined",
+                    value_text=None,
+                    value_decimal=None,
+                    unit=None,
+                    evidence_references=[],
+                )
+            _, errors = register._validate_item(base, index + 1, entity())
+            with self.subTest(
+                datapoint_id=f"{disclosure_id}.{datapoint_id}",
+                field="baseline",
+                mutation="valid_missing",
+                output_version="direct",
+            ):
+                self.assertEqual(errors, [])
+            item_case_count += 1
+
+            for status in register.STATUSES:
+                for treatment in register.TREATMENTS:
+                    item = dict(base)
+                    item["status"] = status
+                    item["reporting_treatment"] = treatment
+                    _, errors = register._validate_item(item, index + 1, entity())
+                    with self.subTest(
+                        datapoint_id=f"{disclosure_id}.{datapoint_id}",
+                        field="status+reporting_treatment",
+                        mutation=f"{status}+{treatment}",
+                        output_version="direct",
+                    ):
+                        self.assertIsInstance(errors, list)
+                    item_case_count += 1
+
+            for field, expected_code in (
+                ("status", "invalid_evidence_status"),
+                ("reporting_treatment", "invalid_reporting_treatment"),
+            ):
+                for label, value in typed_values:
+                    item = dict(base)
+                    item[field] = value
+                    _, errors = register._validate_item(item, index + 1, entity())
+                    with self.subTest(
+                        datapoint_id=f"{disclosure_id}.{datapoint_id}",
+                        field=field,
+                        mutation=label,
+                        output_version="direct",
+                    ):
+                        self.assertIn(expected_code, {issue["code"] for issue in errors})
+                    item_case_count += 1
+
+        omission_fields = {
+            "omission_category",
+            "omission_review_date",
+            "omission_still_applicable",
+        }
+        declaration_fields = {"declaration_attested", "declared_option"}
+
+        def field_item(field):
+            if field in omission_fields:
+                return omitted_evidence()
+            if field in declaration_fields:
+                return compliance_declaration()
+            if field == "unit":
+                return evidence(
+                    "matrix-unit",
+                    "B6",
+                    "total_water_withdrawal",
+                    status="available",
+                    value_text=None,
+                    value_decimal="1",
+                    unit="m3",
+                    evidence_references=["source"],
+                )
+            if field == "dimensions":
+                return evidence(
+                    status="missing",
+                    reporting_treatment="undetermined",
+                    value_text=None,
+                    value_decimal=None,
+                    unit=None,
+                    evidence_references=[],
+                )
+            return evidence(
+                status="missing",
+                reporting_treatment="undetermined",
+                value_text=None,
+                value_decimal=None,
+                unit=None,
+                evidence_references=[],
+            )
+
+        field_cases = {
+            "evidence_id": (typed_values, "invalid_evidence_id"),
+            "disclosure_id": (typed_values, "invalid_disclosure_id"),
+            "datapoint_id": (typed_values, "invalid_datapoint_id"),
+            "status": (typed_values, "invalid_evidence_status"),
+            "reporting_treatment": (typed_values, "invalid_reporting_treatment"),
+            "value_text": (non_null_values, "invalid_text_field"),
+            "value_decimal": (non_null_values, "invalid_decimal"),
+            "unit": (non_null_values, "invalid_text_field"),
+            "dimensions": (
+                tuple(case for case in typed_values if case[0] != "object")
+                + tuple(
+                    (f"nested_{label}", {"dimension": value})
+                    for label, value in typed_values
+                )
+                + (("blank_key", {"": "value"}),),
+                "invalid_dimensions",
+            ),
+            "period_start": (non_null_values, "invalid_date"),
+            "period_end": (non_null_values, "invalid_date"),
+            "as_of_date": (non_null_values, "invalid_date"),
+            "boundary": (non_null_values, "invalid_text_field"),
+            "evidence_references": (
+                (
+                    ("object", {}),
+                    ("nested_array", [[]]),
+                    ("object_element", [{}]),
+                    ("null_element", [None]),
+                    ("boolean_element", [True]),
+                    ("boolean", True),
+                    ("null", None),
+                ),
+                "invalid_evidence_references",
+            ),
+            "applicability_basis": (non_null_values, "invalid_text_field"),
+            "confirmation_reference": (non_null_values, "invalid_text_field"),
+            "confirmed_at": (non_null_values, "invalid_confirmation_timestamp"),
+            "omission_category": (typed_values, "invalid_omission_category"),
+            "omission_review_date": (typed_values, "invalid_date"),
+            "omission_still_applicable": (
+                tuple(case for case in typed_values if case[0] != "boolean")
+                + (("false", False),),
+                "omission_reassessment_attestation_required",
+            ),
+            "declaration_attested": (
+                tuple(case for case in typed_values if case[0] != "boolean")
+                + (("false", False),),
+                "declaration_attestation_required",
+            ),
+            "declared_option": (
+                typed_values + (("invalid_string", "invalid"),),
+                "declared_option_required",
+            ),
+            "notes": (non_null_values, "invalid_text_field"),
+        }
+        self.assertEqual(set(field_cases), register.ITEM_FIELDS)
+        self.assertEqual(len(field_cases), 23)
+        for field in sorted(field_cases):
+            mutations, expected_code = field_cases[field]
+            for label, value in mutations:
+                item = field_item(field)
+                item[field] = value
+                _, errors = register._validate_item(item, 1, entity())
+                codes = {issue["code"] for issue in errors}
+                if field == "omission_still_applicable" and label == "false":
+                    expected = "omission_exception_no_longer_applicable"
+                elif field == "omission_still_applicable":
+                    expected = "omission_reassessment_attestation_required"
+                elif field == "omission_review_date" and label == "null":
+                    expected = "omission_review_date_required"
+                else:
+                    expected = expected_code
+                with self.subTest(
+                    datapoint_id=f"{item.get('disclosure_id')}.{item.get('datapoint_id')}",
+                    field=field,
+                    mutation=label,
+                    output_version="direct",
+                ):
+                    self.assertIn(expected, codes)
+                item_case_count += 1
+
+        self.assertEqual(item_case_count, 53 * 33 + sum(
+            len(mutations) for mutations, _ in field_cases.values()
+        ))
+
+        valid_array_object_cases = (
+            evidence(
+                status="missing",
+                reporting_treatment="undetermined",
+                value_text=None,
+                value_decimal=None,
+                unit=None,
+                dimensions={"site": "north"},
+                evidence_references=["source:valid"],
+            ),
+        )
+        for item in valid_array_object_cases:
+            _, errors = register._validate_item(item, 1, entity())
+            with self.subTest(
+                datapoint_id=f"{item['disclosure_id']}.{item['datapoint_id']}",
+                field="dimensions/evidence_references",
+                mutation="valid_object_and_array",
+                output_version="direct",
+            ):
+                self.assertEqual(errors, [])
+
+    def test_generated_type_matrix_covers_entity_root_items_and_duplicates(self):
+        typed_values = (
+            ("array", []),
+            ("object", {}),
+            ("nested_array", [[]]),
+            ("null", None),
+            ("boolean", True),
+            ("string_array", ["a"]),
+        )
+        entity_required = {
+            "entity_id",
+            "reporting_period_start",
+            "reporting_period_end",
+            "reporting_basis",
+            "selected_module",
+        }
+        entity_case_count = 0
+        self.assertEqual(len(register.ENTITY_FIELDS), 11)
+        for field in sorted(register.ENTITY_FIELDS):
+            values = typed_values if field in entity_required else tuple(
+                case for case in typed_values if case[0] != "null"
+            )
+            if field == "average_employee_count_source_references":
+                values = (
+                    ("object", {}),
+                    ("nested_array", [[]]),
+                    ("null_element", [None]),
+                    ("boolean_element", [True]),
+                    ("boolean", True),
+                )
+            for label, value in values:
+                context = entity()
+                context[field] = value
+                _, errors = register._validate_entity(context)
+                with self.subTest(
+                    datapoint_id="entity_context",
+                    field=field,
+                    mutation=label,
+                    output_version="direct",
+                ):
+                    self.assertTrue(errors)
+                entity_case_count += 1
+
+        valid_size_context = entity(
+            average_employee_count_preceding_financial_year="10",
+            average_employee_count_source_references=[],
+            average_employee_count_confirmation_reference="size-confirmation",
+            average_employee_count_confirmed_at="2026-12-01T10:00:00+05:30",
+        )
+        _, valid_entity_errors = register._validate_entity(valid_size_context)
+        self.assertEqual(valid_entity_errors, [])
+
+        scalar_root_fields = (
+            "schema_version",
+            "standard_id",
+            "standard_version",
+            "standard_publication_date",
+        )
+        root_case_count = 0
+        self.assertEqual(len(register.ROOT_FIELDS), 6)
+        for field in scalar_root_fields:
+            for label, value in typed_values:
+                data = package()
+                data[field] = value
+                report = register.calculate_register(data)
+                with self.subTest(
+                    datapoint_id="root",
+                    field=field,
+                    mutation=label,
+                    output_version="direct",
+                ):
+                    self.assertEqual(report["analysis_status"], "invalid_input")
+                root_case_count += 1
+
+        for label, value in typed_values:
+            data = package()
+            data["entity_context"] = value
+            report = register.calculate_register(data)
+            with self.subTest(
+                datapoint_id="root",
+                field="entity_context",
+                mutation=label,
+                output_version="direct",
+            ):
+                self.assertEqual(report["analysis_status"], "invalid_input")
+            root_case_count += 1
+
+        for label, value in (
+            ("object", {}),
+            ("nested_array", [[]]),
+            ("null", None),
+            ("boolean", True),
+            ("string_array", ["a"]),
+            ("string", "invalid"),
+        ):
+            data = package()
+            data["evidence_items"] = value
+            report = register.calculate_register(data)
+            with self.subTest(
+                datapoint_id="root",
+                field="evidence_items",
+                mutation=label,
+                output_version="direct",
+            ):
+                self.assertEqual(report["analysis_status"], "invalid_input")
+            root_case_count += 1
+
+        non_object_case_count = 0
+        for label, value in typed_values:
+            report = register.calculate_register(package([value]))
+            with self.subTest(
+                datapoint_id="evidence_items[]",
+                field="item",
+                mutation=label,
+                output_version="direct",
+            ):
+                self.assertEqual(report["analysis_status"], "invalid_input")
+            non_object_case_count += 1
+
+        duplicate_report = register.calculate_register(
+            package([evidence("duplicate"), evidence("duplicate")])
+        )
+        duplicate_codes = {
+            issue["code"] for issue in duplicate_report["data_quality"]["issues"]
+        }
+        self.assertIn("duplicate_evidence_id", duplicate_codes)
+        self.assertEqual(duplicate_report["data_quality"]["input_item_count"], 2)
+
+        self.assertEqual(entity_case_count, sum(
+            len(typed_values if field in entity_required else (
+                (
+                    ("object", {}),
+                    ("nested_array", [[]]),
+                    ("null_element", [None]),
+                    ("boolean_element", [True]),
+                    ("boolean", True),
+                )
+                if field == "average_employee_count_source_references"
+                else tuple(case for case in typed_values if case[0] != "null")
+            ))
+            for field in register.ENTITY_FIELDS
+        ))
+        self.assertEqual(root_case_count, 4 * len(typed_values) + len(typed_values) + 6)
+        self.assertEqual(non_object_case_count, len(typed_values))
 
     def test_v2_cli_example_matches_separate_golden_fixture(self):
         input_path = EXAMPLES_DIR / "vsme_evidence_input.json"

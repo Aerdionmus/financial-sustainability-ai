@@ -141,6 +141,8 @@ Only these evidence statuses are emitted:
 
 The separate `reporting_treatment` is `reported`, `not_reported_voluntary`, `omitted_under_standard_exception`, or `undetermined`. The default for an unprovided essential or voluntary datapoint is `missing`; the default for an unprovided conditional datapoint is `unable_to_assess`. A voluntary decision is never converted to `not_applicable`. `not_reported_voluntary` is accepted for a base-voluntary datapoint or, with the size evidence above, a datapoint whose catalogue carries the size exception.
 
+Status and reporting treatment are independent dimensions. Inventory status counts summarize the `status` field and do not reclassify records based on `reporting_treatment`; for example, an `available` record with `omitted_under_standard_exception` remains counted as `available`, but is not ordinary reported availability. Interpret both fields together.
+
 The script records Option A/B from user-provided context as B1 evidence, but does not generate a compliance declaration. An explicitly attested declaration must identify the option it claims; that structured option is checked against the selected option, while the statement text is preserved verbatim and flagged for human review rather than interpreted for legal meaning. If no declaration is supplied, it remains missing. The system does not endorse, certify, or independently verify the statement.
 
 ## Information omitted under paragraph 22
@@ -156,6 +158,8 @@ V1 remains the default and its serialized output is backward-compatible:
 - `evidence_inventory` counts by status and disclosure.
 - `data_quality` counts, duplicate/conflict groups, input issues, and invalid-item diagnostics.
 - Aggregate `source_references` and the existing string-list `limitations`.
+
+Valid V1 output remains byte-for-byte compatible with RC1 fixtures. Malformed-input diagnostics are not required to match RC1: RC2 can report more specific identifier/type errors, and a retained diagnostic record can contain a sanitized `null` for a non-text reporting treatment. Such input remains invalid and is not accepted as a default or empty valid value.
 
 `analysis_status` is `generated`, `generated_with_warnings`, or `invalid_input`; it is a processing status, not a compliance/evidence score. No compliance, sustainability, confidence, certification, or assurance score is produced. CLI exit codes are `0` for a generated register (including warnings), `4` for invalid input/limit failures, `5` for unreadable or non-UTF-8 input, and `2` for usage errors. Input is limited to 5 MiB and 100,000 evidence items; serialized output is limited to 10 MiB.
 

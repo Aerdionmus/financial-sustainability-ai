@@ -833,12 +833,41 @@ def _validate_item(item, index, entity):
     return record, errors
 
 
+def _normalize_key_component(value):
+    if value is None:
+        return ("null",)
+    if isinstance(value, bool):
+        return ("boolean", value)
+    if isinstance(value, str):
+        return ("string", value)
+    if isinstance(value, int):
+        return ("integer", value)
+    if isinstance(value, float):
+        return ("number", value.hex())
+    if isinstance(value, list):
+        return ("array", tuple(_normalize_key_component(item) for item in value))
+    if isinstance(value, dict):
+        entries = [
+            (_normalize_key_component(key), _normalize_key_component(item))
+            for key, item in value.items()
+        ]
+        entries.sort(key=lambda entry: json.dumps(entry, separators=(",", ":")))
+        return ("object", tuple(entries))
+    return ("other", type(value).__module__, type(value).__qualname__, repr(value))
+
+
 def _key(record):
     dimensions = json.dumps(record["dimensions"], sort_keys=True, separators=(",", ":"))
-    return (
-        record["disclosure_id"], record["datapoint_id"], dimensions,
-        record["period_start"], record["period_end"], record["as_of_date"], record["boundary"],
+    components = (
+        record["disclosure_id"],
+        record["datapoint_id"],
+        dimensions,
+        record["period_start"],
+        record["period_end"],
+        record["as_of_date"],
+        record["boundary"],
     )
+    return tuple(_normalize_key_component(component) for component in components)
 
 
 def _validate_comparison_units(records):
@@ -1117,6 +1146,7 @@ def calculate_register(data):
 
     records = []
     invalid_items = []
+    invalid_omission_items = {}
     id_indices = {}
     omission_indices = set()
     for index, item in enumerate(items, 1):
@@ -1154,12 +1184,18 @@ def calculate_register(data):
                 record["datapoint_id"] = item["datapoint_id"]
                 records.append(record)
             elif is_omission:
-                invalid_items.append({
+                invalid_omission = {
                     "issues": [
                         {"code": issue["code"], "message": issue["message"]}
                         for issue in errors
                     ],
-                })
+                }
+                invalid_items.append(invalid_omission)
+                if (
+                    isinstance(item.get("disclosure_id"), str)
+                    and isinstance(item.get("datapoint_id"), str)
+                ):
+                    invalid_omission_items[index] = invalid_omission
             else:
                 evidence_id = item.get("evidence_id") if isinstance(item, dict) else None
                 invalid_items.append({
@@ -1247,10 +1283,37 @@ def calculate_register(data):
                 datapoint_id = dimensions.get("omitted_datapoint_id")
                 if (disclosure_id, datapoint_id) in DP_LOOKUP:
                     b1_omissions.add((disclosure_id, datapoint_id))
+    for index in sorted(omission_indices):
+        if index in records_by_index:
+            continue
+        item = items[index - 1]
+        disclosure_id = item.get("disclosure_id")
+        datapoint_id = item.get("datapoint_id")
+        if (
+            not isinstance(disclosure_id, str)
+            or not isinstance(datapoint_id, str)
+            or (disclosure_id, datapoint_id) in b1_omissions
+        ):
+            continue
+        issue = _issue(
+            "omission_missing_b1_reference",
+            "Omitted datapoint is not identified in the B1 omission record.",
+        )
+        issues.append(issue)
+        invalid_item = invalid_omission_items.get(index)
+        if invalid_item is not None:
+            invalid_item["issues"].append({
+                "code": issue["code"],
+                "message": issue["message"],
+            })
     for record in records:
         if record["reporting_treatment"] != "omitted_under_standard_exception":
             continue
-        pair = (record["disclosure_id"], record["datapoint_id"])
+        disclosure_id = record.get("disclosure_id")
+        datapoint_id = record.get("datapoint_id")
+        if not isinstance(disclosure_id, str) or not isinstance(datapoint_id, str):
+            continue
+        pair = (disclosure_id, datapoint_id)
         if pair not in b1_omissions:
             contains_omission = record["reporting_treatment"] == "omitted_under_standard_exception"
             issue = _issue(
