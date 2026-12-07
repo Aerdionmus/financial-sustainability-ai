@@ -246,8 +246,11 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         return report
 
     def run_cli_subprocess(self, data, output_version=None):
+        return self.run_cli_json_subprocess(json.dumps(data), output_version)
+
+    def run_cli_json_subprocess(self, contents, output_version=None):
         path = self.root / "subprocess-input.json"
-        path.write_text(json.dumps(data), encoding="utf-8")
+        path.write_text(contents, encoding="utf-8")
         self.assertLessEqual(path.stat().st_size, register.MAX_FILE_BYTES)
         arguments = [sys.executable, str(SCRIPT_DIR / "build_vsme_evidence_register.py")]
         if output_version is not None:
@@ -388,6 +391,118 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         self.assertIn("unverified", record["verification_status"])
         self.assertNotIn("independently_verified", json.dumps(record))
         self.assertNotIn('"certified"', json.dumps(record))
+
+    def test_invalid_compliance_record_values_are_sanitized_in_all_cli_modes(self):
+        sentinel = "must-not-be-echoed"
+        item = compliance_declaration(
+            evidence_id={"sentinel": sentinel},
+            value_text=[sentinel],
+            value_decimal={"sentinel": sentinel},
+            unit=[sentinel],
+            dimensions={"nested": [sentinel]},
+            period_start=[sentinel],
+            period_end=[sentinel],
+            as_of_date={"sentinel": sentinel},
+            boundary={"sentinel": sentinel},
+            evidence_references=[{"sentinel": sentinel}],
+            applicability_basis=[sentinel],
+            confirmation_reference={"sentinel": sentinel},
+            confirmed_at=[sentinel],
+            omission_category={"sentinel": sentinel},
+            omission_review_date=[sentinel],
+            omission_still_applicable={"sentinel": sentinel},
+            declaration_attested={"sentinel": sentinel},
+            declared_option=[sentinel],
+            notes={"sentinel": sentinel},
+        )
+        expected_sanitized = {
+            "evidence_id": None,
+            "value_text": None,
+            "value_decimal": None,
+            "unit": None,
+            "dimensions": {},
+            "period_start": None,
+            "period_end": None,
+            "as_of_date": None,
+            "boundary": None,
+            "evidence_references": [],
+            "applicability_basis": None,
+            "confirmation_reference": None,
+            "confirmed_at": None,
+            "omission_category": None,
+            "omission_review_date": None,
+            "omission_still_applicable": None,
+            "declaration_attested": None,
+            "declared_option": None,
+            "notes": None,
+        }
+
+        for output_version in (None, "v1", "v2"):
+            with self.subTest(output_version=output_version or "default_v1"):
+                completed, report = self.run_cli_subprocess(
+                    package([item]),
+                    output_version,
+                )
+                self.assertEqual(completed.returncode, 4)
+                self.assertEqual(completed.stderr, "")
+                self.assertEqual(report["analysis_status"], "invalid_input")
+                rendered = json.dumps(report)
+                self.assertNotIn(sentinel, rendered)
+                issue_codes = {
+                    issue["code"]
+                    for invalid_item in report["data_quality"]["invalid_items"]
+                    for issue in invalid_item["issues"]
+                }
+                self.assertTrue(
+                    {
+                        "invalid_evidence_id",
+                        "invalid_text_field",
+                        "invalid_decimal",
+                        "invalid_dimensions",
+                        "invalid_evidence_references",
+                        "invalid_date",
+                        "invalid_confirmation_timestamp",
+                        "declaration_attestation_required",
+                        "declared_option_required",
+                    }
+                    <= issue_codes
+                )
+                record = datapoint(report, "B1", "compliance_statement")["records"][0]
+                for field, expected in expected_sanitized.items():
+                    self.assertEqual(record[field], expected, field)
+
+        statement = "User supplied declaration text must remain unchanged."
+        valid_item = compliance_declaration(
+            statement,
+            declared_option="option_a_basic_only",
+        )
+        false_attestation = compliance_declaration(declaration_attested=False)
+        for output_version in (None, "v1", "v2"):
+            with self.subTest(
+                output_version=output_version or "default_v1",
+                mutation="valid_text_and_attestation",
+            ):
+                completed, report = self.run_cli_subprocess(
+                    package([valid_item]),
+                    output_version,
+                )
+                self.assertEqual(completed.returncode, 0)
+                record = datapoint(report, "B1", "compliance_statement")["records"][0]
+                self.assertEqual(record["value_text"], statement)
+                self.assertIs(record["declaration_attested"], True)
+                self.assertEqual(record["declared_option"], "option_a_basic_only")
+
+            with self.subTest(
+                output_version=output_version or "default_v1",
+                mutation="boolean_false_attestation",
+            ):
+                completed, report = self.run_cli_subprocess(
+                    package([false_attestation]),
+                    output_version,
+                )
+                self.assertEqual(completed.returncode, 4)
+                record = datapoint(report, "B1", "compliance_statement")["records"][0]
+                self.assertIs(record["declaration_attested"], False)
 
     def test_instruction_like_declaration_remains_untrusted_text(self):
         declaration = (
@@ -1785,6 +1900,171 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         self.assertIn("json_number_not_allowed", codes)
         self.assertEqual(report["analysis_status"], "invalid_input")
 
+    def test_contains_number_iteratively_checks_nested_lists_and_dict_keys_and_values(self):
+        self.assertTrue(register._contains_number([[[1]]]))
+        self.assertTrue(register._contains_number({"outer": {"inner": 1.5}}))
+        self.assertTrue(register._contains_number({7: "numeric dictionary key"}))
+        self.assertFalse(register._contains_number({"values": [True, False, "1"]}))
+        self.assertFalse(register._contains_number(["no numbers", {"nested": []}]))
+
+        deeply_nested = "leaf"
+        for _ in range(2_000):
+            deeply_nested = [deeply_nested]
+        self.assertFalse(register._contains_number(deeply_nested))
+
+    def test_cycle_traversal_and_calculate_register_terminate_within_timeout(self):
+        test_directory = str(Path(__file__).resolve().parent)
+        child_code = f"""
+import sys
+sys.path.insert(0, {test_directory!r})
+import test_vsme_evidence_register as tests
+
+register = tests.register
+def check(condition, message):
+    if not condition:
+        raise SystemExit("FAIL: " + message)
+
+self_list = []
+self_list.append(self_list)
+check(not register._contains_number(self_list), "self-referencing list should contain no number")
+
+self_dict = {{}}
+self_dict["self"] = self_dict
+check(not register._contains_number(self_dict), "self-referencing dictionary should contain no number")
+
+mutual_list = []
+mutual_dict = {{"list": mutual_list}}
+mutual_list.append(mutual_dict)
+check(not register._contains_number(mutual_list), "mutual cycle should contain no number")
+
+shared = {{"nested": []}}
+check(not register._contains_number([shared, shared]), "repeated references should contain no number")
+
+numeric_list_cycle = []
+numeric_list_cycle.extend((numeric_list_cycle, 7))
+check(register._contains_number(numeric_list_cycle), "integer in list cycle was not detected")
+
+boolean_cycle = []
+boolean_cycle.extend((boolean_cycle, True, False))
+check(not register._contains_number(boolean_cycle), "boolean in cycle was treated as a number")
+
+a = []
+a.extend((7, a))
+check(register._contains_number(a), "leading integer before repeated container was not detected")
+
+shared = {{}}
+value = [7, shared, shared]
+check(register._contains_number(value), "number before a repeated dictionary revisit was not detected")
+
+numeric_dict_cycle = {{}}
+numeric_dict_cycle["self"] = numeric_dict_cycle
+numeric_dict_cycle["number"] = 1.5
+check(register._contains_number(numeric_dict_cycle), "float in dictionary cycle was not detected")
+
+report = register.calculate_register(tests.package([
+    tests.evidence(notes=self_list),
+]))
+check(report["analysis_status"] == "invalid_input", "cyclic note did not produce invalid input")
+issue_codes = {{
+    issue["code"]
+    for item in report["data_quality"]["invalid_items"]
+    for issue in item["issues"]
+}}
+check("invalid_text_field" in issue_codes, "cyclic note did not retain its validation error")
+
+root_cycle = {{}}
+root_cycle["self"] = root_cycle
+root_cycle["number"] = 5
+data = tests.package()
+data["unexpected"] = root_cycle
+report = register.calculate_register(data)
+check(report["analysis_status"] == "invalid_input", "cyclic root did not produce invalid input")
+root_issue_codes = {{
+    issue["code"] for issue in report["data_quality"]["issues"]
+}}
+check("invalid_root_fields" in root_issue_codes, "cyclic root field validation was lost")
+check("json_number_not_allowed" in root_issue_codes, "number in cyclic root was not detected")
+print("cycle-regressions-ok")
+"""
+        timeout_seconds = 5
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-c", child_code],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail(
+                f"Cycle regression child process exceeded the {timeout_seconds}-second timeout"
+            )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            f"cycle regression child exited {completed.returncode}: {completed.stderr}",
+        )
+        self.assertEqual(completed.stdout.strip(), "cycle-regressions-ok")
+
+    def test_deeply_nested_cli_inputs_are_structured_and_size_bounded(self):
+        def nested_json(depth, leaf):
+            value = json.dumps(leaf)
+            for level in range(depth):
+                if level % 2:
+                    value = '{"nested":' + value + '}'
+                else:
+                    value = '[' + value + ']'
+            return value
+
+        for depth in (400, 500, 600, 990):
+            notes_marker = f"nested-notes-{depth}"
+            dimension_marker = f"nested-dimension-{depth}"
+            data = package([
+                evidence(
+                    notes=notes_marker,
+                    dimensions={"nested": dimension_marker},
+                )
+            ])
+            contents = json.dumps(data, separators=(",", ":"))
+            contents = contents.replace(
+                json.dumps(notes_marker),
+                nested_json(depth, notes_marker),
+                1,
+            )
+            contents = contents.replace(
+                json.dumps(dimension_marker),
+                nested_json(depth, dimension_marker),
+                1,
+            )
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(depth=depth, output_version=output_version or "default_v1"):
+                    completed, report = self.run_cli_json_subprocess(
+                        contents,
+                        output_version,
+                    )
+                    self.assertEqual(completed.returncode, 4)
+                    self.assertEqual(completed.stderr, "")
+                    self.assertEqual(report["analysis_status"], "invalid_input")
+                    codes = {
+                        issue["code"]
+                        for issue in report["data_quality"]["issues"]
+                    }
+                    codes.update(
+                        issue["code"]
+                        for invalid_item in report["data_quality"]["invalid_items"]
+                        for issue in invalid_item["issues"]
+                    )
+                    self.assertTrue(
+                        codes
+                        & {
+                            "invalid_json",
+                            "invalid_text_field",
+                            "invalid_dimensions",
+                        }
+                    )
+                    self.assertNotIn(notes_marker, json.dumps(report))
+                    self.assertNotIn(dimension_marker, json.dumps(report))
+
     def test_unknown_datapoint_and_invalid_dimensions_are_rejected(self):
         item = evidence(datapoint_id="unlisted")
         report = register.calculate_register(package([item]))
@@ -2148,6 +2428,7 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
                     rendered = json.dumps(report)
                     self.assertIn(expected_code, rendered)
                     self.assertNotIn("omission_missing_b1_reference", rendered)
+                    self.assertNotIn("unknown_datapoint", rendered)
 
         for has_b1_reference in (False, True):
             items = [omitted_evidence()]
@@ -2179,6 +2460,54 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
                             "omission_missing_b1_reference",
                             json.dumps(report),
                         )
+
+    def test_unknown_omission_pairs_do_not_get_missing_b1_diagnostics(self):
+        cases = (
+            ("unknown_disclosure_and_datapoint", "B99", "not_in_catalogue"),
+            ("known_disclosure_unknown_datapoint", "B1", "not_in_catalogue"),
+            ("unknown_disclosure_plausible_datapoint", "B99", "legal_form"),
+            ("invalid_status_unknown_pair", "B99", "nope"),
+        )
+        for label, disclosure_id, datapoint_id in cases:
+            updates = {"status": {}} if label == "invalid_status_unknown_pair" else {}
+            item = omitted_evidence(
+                disclosure_id=disclosure_id,
+                datapoint_id=datapoint_id,
+                **updates,
+            )
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(
+                    label=label,
+                    datapoint_id=datapoint_id,
+                    output_version=output_version or "default_v1",
+                ):
+                    completed, report = self.run_cli_subprocess(
+                        package([item]),
+                        output_version,
+                    )
+                    self.assertEqual(completed.returncode, 4)
+                    self.assertEqual(completed.stderr, "")
+                    self.assertEqual(report["analysis_status"], "invalid_input")
+                    rendered = json.dumps(report)
+                    self.assertIn("unknown_datapoint", rendered)
+                    self.assertNotIn("omission_missing_b1_reference", rendered)
+                    if label == "invalid_status_unknown_pair":
+                        issue_codes = {
+                            issue["code"]
+                            for invalid_item in report["data_quality"]["invalid_items"]
+                            for issue in invalid_item["issues"]
+                        }
+                        self.assertIn("invalid_evidence_status", issue_codes)
+                        b1_omission_records = datapoint(
+                            report,
+                            "B1",
+                            "omitted_disclosures",
+                        )["records"]
+                        self.assertTrue(b1_omission_records)
+                        self.assertTrue(all(
+                            record["origin"] == "catalogue_default"
+                            for record in b1_omission_records
+                        ))
 
     def test_invalid_status_omission_keeps_applicable_b1_reference_diagnostic(self):
         item = omitted_evidence(status={})
@@ -2999,6 +3328,9 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
             evidence(as_of_date="2026-06-30"),
         ]))
         temporal = report["temporal_assessment"]
+        comparison_record = temporal["evidence_as_of_date_comparisons"][0]
+        self.assertEqual(comparison_record["disclosure_id"], "B1")
+        self.assertEqual(comparison_record["datapoint_id"], "legal_form")
         self.assertEqual(temporal["potential_inconsistencies"], [])
         self.assertEqual(
             temporal["evidence_as_of_date_comparisons"][0]["comparison"],
@@ -3021,6 +3353,67 @@ class VsmeEvidenceRegisterTests(unittest.TestCase):
         ):
             self.assertEqual(not_performed[check_id]["state"], "not_assessed")
             self.assertTrue(not_performed[check_id]["reason"])
+
+    def test_temporal_comparisons_sanitize_non_string_identifiers_in_all_cli_modes(self):
+        marker = "temporal-id-secret"
+        cases = (
+            ("disclosure_list", [marker], "legal_form", {"invalid_disclosure_id"}),
+            ("disclosure_dict", {"hidden": marker}, "legal_form", {"invalid_disclosure_id"}),
+            ("disclosure_null", None, [marker], {
+                "invalid_disclosure_id", "invalid_datapoint_id",
+            }),
+            ("disclosure_bool", True, {"hidden": marker}, {
+                "invalid_disclosure_id", "invalid_datapoint_id",
+            }),
+            ("datapoint_list", "B1", [marker], {"invalid_datapoint_id"}),
+            ("datapoint_dict", "B1", {"hidden": marker}, {"invalid_datapoint_id"}),
+            ("datapoint_null", [marker], None, {
+                "invalid_disclosure_id", "invalid_datapoint_id",
+            }),
+            ("datapoint_bool", {"hidden": marker}, False, {
+                "invalid_disclosure_id", "invalid_datapoint_id",
+            }),
+            ("mixed_list_and_dict", [marker], {"hidden": marker}, {
+                "invalid_disclosure_id", "invalid_datapoint_id",
+            }),
+        )
+        for label, disclosure_id, datapoint_id, expected_codes in cases:
+            item = evidence(
+                disclosure_id=disclosure_id,
+                datapoint_id=datapoint_id,
+                as_of_date="2026-06-30",
+            )
+            for output_version in (None, "v1", "v2"):
+                with self.subTest(
+                    label=label,
+                    output_version=output_version or "default_v1",
+                ):
+                    completed, report = self.run_cli_subprocess(
+                        package([item]),
+                        output_version,
+                    )
+                    self.assertEqual(completed.returncode, 4)
+                    self.assertEqual(completed.stderr, "")
+                    self.assertEqual(report["analysis_status"], "invalid_input")
+                    rendered = json.dumps(report)
+                    self.assertNotIn(marker, rendered)
+                    issue_codes = {
+                        issue["code"]
+                        for issue in report["data_quality"]["invalid_items"][0]["issues"]
+                    }
+                    self.assertTrue(expected_codes <= issue_codes)
+                    if output_version == "v2":
+                        comparisons = report["temporal_assessment"][
+                            "evidence_as_of_date_comparisons"
+                        ]
+                        self.assertEqual(len(comparisons), 1)
+                        comparison = comparisons[0]
+                        self.assertEqual(comparison.get("disclosure_id"), (
+                            disclosure_id if isinstance(disclosure_id, str) else None
+                        ))
+                        self.assertEqual(comparison.get("datapoint_id"), (
+                            datapoint_id if isinstance(datapoint_id, str) else None
+                        ))
 
     def test_v2_b9_legal_qualifier_applies_only_to_fatalities(self):
         report = register.calculate_register_v2(package())

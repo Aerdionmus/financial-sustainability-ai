@@ -262,12 +262,26 @@ def _decimal(value):
 
 
 def _contains_number(value):
-    if type(value) in (int, float):
-        return True
-    if isinstance(value, dict):
-        return any(_contains_number(key) or _contains_number(item) for key, item in value.items())
-    if isinstance(value, list):
-        return any(_contains_number(item) for item in value)
+    pending = [value]
+    visited_containers = set()
+    while pending:
+        current = pending.pop()
+        if type(current) in (int, float):
+            return True
+        if isinstance(current, dict):
+            identity = id(current)
+            if identity in visited_containers:
+                continue
+            visited_containers.add(identity)
+            for key, item in current.items():
+                pending.append(key)
+                pending.append(item)
+        elif isinstance(current, list):
+            identity = id(current)
+            if identity in visited_containers:
+                continue
+            visited_containers.add(identity)
+            pending.extend(current)
     return False
 
 
@@ -538,7 +552,7 @@ def _validate_item(item, index, entity):
         if key_fields_valid
         else None
     )
-    if metadata is None:
+    if key_fields_valid and metadata is None:
         add("unknown_datapoint", "Disclosure or datapoint is not in the embedded Basic Module catalogue.")
     status_value = item.get("status")
     treatment_value = item.get("reporting_treatment")
@@ -787,26 +801,44 @@ def _validate_item(item, index, entity):
         )
         if omitted_pair not in DP_LOOKUP:
             add("invalid_b1_omission_reference", "B1 omission record must identify a catalogued disclosure and datapoint.")
+    value_text = item.get("value_text")
+    unit = item.get("unit")
+    boundary = item.get("boundary")
+    applicability_basis = item.get("applicability_basis")
+    confirmation_reference = item.get("confirmation_reference")
+    omission_category = item.get("omission_category")
+    declaration_attested = item.get("declaration_attested")
+    declared_option = item.get("declared_option")
+    notes = item.get("notes")
+    omission_still_applicable = item.get("omission_still_applicable")
     record = {
-        "evidence_id": evidence_id,
-        "status": status,
-        "reporting_treatment": treatment,
-        "value_text": item.get("value_text"),
-        "value_decimal": decimal_value,
-        "unit": item.get("unit"),
+        "evidence_id": evidence_id if _text(evidence_id, 256) else None,
+        "status": status if status in STATUSES else None,
+        "reporting_treatment": treatment if treatment in TREATMENTS else None,
+        "value_text": value_text if _text(value_text) else None,
+        "value_decimal": decimal_value if decimal_value is None or _decimal(decimal_value) else None,
+        "unit": unit if _text(unit) else None,
         "dimensions": dimensions,
         "period_start": dates["period_start"],
         "period_end": dates["period_end"],
         "as_of_date": dates["as_of_date"],
-        "boundary": item.get("boundary"),
+        "boundary": boundary if _text(boundary) else None,
         "evidence_references": references,
-        "applicability_basis": item.get("applicability_basis"),
-        "confirmation_reference": item.get("confirmation_reference"),
+        "applicability_basis": applicability_basis if _text(applicability_basis) else None,
+        "confirmation_reference": confirmation_reference if _text(confirmation_reference) else None,
         "confirmed_at": confirmed_at if _timestamp(confirmed_at) else None,
-        "omission_category": item.get("omission_category"),
+        "omission_category": (
+            omission_category
+            if isinstance(omission_category, str) and omission_category in OMISSION_CATEGORIES
+            else None
+        ),
         "omission_review_date": dates["omission_review_date"],
-        "omission_still_applicable": item.get("omission_still_applicable"),
-        "notes": item.get("notes"),
+        "omission_still_applicable": (
+            omission_still_applicable
+            if isinstance(omission_still_applicable, bool)
+            else None
+        ),
+        "notes": notes if _text(notes) else None,
         "origin": "evidence_item",
         "input_index": index,
         "validation_issues": errors,
@@ -814,8 +846,18 @@ def _validate_item(item, index, entity):
     }
     if is_compliance_declaration:
         record["verification_status"] = "user_reported_unverified"
-        record["declaration_attested"] = item.get("declaration_attested")
-        record["declared_option"] = item.get("declared_option")
+        record["declaration_attested"] = (
+            declaration_attested if isinstance(declaration_attested, bool) else None
+        )
+        record["declared_option"] = (
+            declared_option
+            if isinstance(declared_option, str)
+            and declared_option in (
+                "option_a_basic_only",
+                "option_b_basic_and_comprehensive",
+            )
+            else None
+        )
         record["human_review_required"] = True
         record["quality_flags"].append("declaration_text_requires_human_review")
     if (
@@ -1292,6 +1334,7 @@ def calculate_register(data):
         if (
             not isinstance(disclosure_id, str)
             or not isinstance(datapoint_id, str)
+            or (disclosure_id, datapoint_id) not in DP_LOOKUP
             or (disclosure_id, datapoint_id) in b1_omissions
         ):
             continue
@@ -1314,7 +1357,7 @@ def calculate_register(data):
         if not isinstance(disclosure_id, str) or not isinstance(datapoint_id, str):
             continue
         pair = (disclosure_id, datapoint_id)
-        if pair not in b1_omissions:
+        if pair in DP_LOOKUP and pair not in b1_omissions:
             contains_omission = record["reporting_treatment"] == "omitted_under_standard_exception"
             issue = _issue(
                 "omission_missing_b1_reference",
@@ -1775,8 +1818,16 @@ def _v2_temporal_assessment(data, report, references):
             if _iso_date(as_of_date) and as_of_date != reporting_date:
                 evidence_as_of_date_comparisons.append({
                     "input_index": input_index,
-                    "disclosure_id": item.get("disclosure_id"),
-                    "datapoint_id": item.get("datapoint_id"),
+                    "disclosure_id": (
+                        item.get("disclosure_id")
+                        if isinstance(item.get("disclosure_id"), str)
+                        else None
+                    ),
+                    "datapoint_id": (
+                        item.get("datapoint_id")
+                        if isinstance(item.get("datapoint_id"), str)
+                        else None
+                    ),
                     "as_of_date": as_of_date,
                     "reporting_date": reporting_date,
                     "comparison": "different",
